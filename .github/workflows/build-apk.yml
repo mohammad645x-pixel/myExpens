@@ -23,10 +23,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-         name: personal-expenses-apk
-         path: app/build/outputs/apk/debugs/app-debugs.apk
+          name: personal-expenses-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
