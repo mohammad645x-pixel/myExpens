@@ -14,13 +14,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,10 +61,10 @@ private val ExpenTrackDarkColors = darkColorScheme(
     outline = CharcoalBorder
 )
 
-private enum class AppTab(val label: String) {
-    HOME("الرئيسية"),
-    TRANSACTIONS("العمليات"),
-    LIMITS("الحدود")
+private enum class AppTab(val label: String, val badge: String) {
+    HOME("الرئيسية", "R"),
+    TRANSACTIONS("العمليات", "T"),
+    LIMITS("الحدود", "L")
 }
 
 class MainActivity : ComponentActivity() {
@@ -204,11 +200,10 @@ fun ExpenseAppScreen(
                                 .background(EmeraldAccent.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AccountBalanceWallet,
-                                contentDescription = null,
-                                tint = EmeraldAccent,
-                                modifier = Modifier.size(20.dp)
+                            Text(
+                                text = "E",
+                                color = EmeraldAccent,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                         Column {
@@ -233,24 +228,20 @@ fun ExpenseAppScreen(
                 containerColor = CharcoalSurface,
                 tonalElevation = 0.dp
             ) {
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.HOME,
-                    onClick = { selectedTab = AppTab.HOME },
-                    icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
-                    label = { Text(AppTab.HOME.label) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.TRANSACTIONS,
-                    onClick = { selectedTab = AppTab.TRANSACTIONS },
-                    icon = { Icon(Icons.Outlined.ReceiptLong, contentDescription = null) },
-                    label = { Text(AppTab.TRANSACTIONS.label) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == AppTab.LIMITS,
-                    onClick = { selectedTab = AppTab.LIMITS },
-                    icon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
-                    label = { Text(AppTab.LIMITS.label) }
-                )
+                AppTab.entries.forEach { tab ->
+                    NavigationBarItem(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        icon = {
+                            Text(
+                                text = tab.badge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selectedTab == tab) EmeraldAccent else TextSecondary
+                            )
+                        },
+                        label = { Text(tab.label) }
+                    )
+                }
             }
         }
     ) { padding ->
@@ -280,7 +271,7 @@ fun ExpenseAppScreen(
                             .height(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Refresh,
+                            imageVector = Icons.Default.Refresh,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -306,7 +297,7 @@ fun ExpenseAppScreen(
                             .height(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Add,
+                            imageVector = Icons.Default.Add,
                             contentDescription = null,
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp)
@@ -362,15 +353,21 @@ fun ExpenseAppScreen(
                                     fontWeight = FontWeight.Bold
                                 )
 
-                                LinearProgressIndicator(
-                                    progress = { ratio },
-                                    color = barColor,
-                                    trackColor = CharcoalBg,
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(8.dp)
                                         .clip(CircleShape)
-                                )
+                                        .background(CharcoalBg)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fraction = ratio)
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(barColor)
+                                    )
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -409,6 +406,7 @@ fun ExpenseAppScreen(
                     val spentVal = status?.spent ?: 0.0
                     val ratio = if (rule.limitAmount > 0.0) (spentVal / rule.limitAmount).toFloat().coerceIn(0f, 1f) else 0f
                     val periodLabel = if (rule.period == LimitPeriod.DAILY) "يومي" else "شهري"
+                    val progressColor = if (ratio >= 0.9f) CoralAccent else EmeraldAccent
 
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -442,21 +440,27 @@ fun ExpenseAppScreen(
                                     categoryLimitInput = rule.limitAmount.toString()
                                 }) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Edit,
+                                        imageVector = Icons.Default.Edit,
                                         contentDescription = "تعديل",
                                         tint = EmeraldAccent
                                     )
                                 }
                             }
-                            LinearProgressIndicator(
-                                progress = { ratio },
-                                color = if (ratio >= 0.9f) CoralAccent else EmeraldAccent,
-                                trackColor = CharcoalBg,
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape)
-                            )
+                                    .background(CharcoalBg)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction = ratio)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(progressColor)
+                                )
+                            }
                         }
                     }
                 }
