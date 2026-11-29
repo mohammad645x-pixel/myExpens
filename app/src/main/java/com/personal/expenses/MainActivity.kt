@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -123,6 +124,97 @@ private object MerchantRuleStore {
     }
 }
 
+private object DeletedTransactionStore {
+    private const val PREFS_NAME = "dirhamflow_deleted_tx_v1"
+    private val deletedKeys = mutableSetOf<String>()
+
+    fun keyFor(tx: TransactionEntity): String {
+        val ext = tx.externalId?.trim().orEmpty()
+        return if (ext.isNotBlank()) {
+            "ext:$ext"
+        } else {
+            "tx:${tx.id}|${tx.dateMillis}|${String.format(Locale.US, "%.2f", tx.amount)}|${tx.merchant.trim().lowercase(Locale.ROOT)}"
+        }
+    }
+
+    fun loadDeleted(context: Context): Set<String> {
+        if (deletedKeys.isNotEmpty()) return deletedKeys
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.getStringSet("keys", emptySet())?.let { deletedKeys.addAll(it) }
+        return deletedKeys
+    }
+
+    fun isDeleted(context: Context, tx: TransactionEntity): Boolean {
+        val all = loadDeleted(context)
+        if (keyFor(tx) in all) return true
+        val ext = tx.externalId?.trim().orEmpty()
+        if (ext.isNotBlank() && "ext:$ext" in all) return true
+        val fallbackKey = "tx:${tx.id}|${tx.dateMillis}|${String.format(Locale.US, "%.2f", tx.amount)}|${tx.merchant.trim().lowercase(Locale.ROOT)}"
+        return fallbackKey in all
+    }
+
+    fun markDeleted(context: Context, tx: TransactionEntity) {
+        val all = loadDeleted(context).toMutableSet()
+        all.add(keyFor(tx))
+        tx.externalId?.trim()?.takeIf { it.isNotBlank() }?.let { all.add("ext:$it") }
+        all.add("tx:${tx.id}|${tx.dateMillis}|${String.format(Locale.US, "%.2f", tx.amount)}|${tx.merchant.trim().lowercase(Locale.ROOT)}")
+        deletedKeys.clear()
+        deletedKeys.addAll(all)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet("keys", all).commit()
+    }
+}
+
+private object IgnoredSmsFilter {
+    private const val PREFS_NAME = "dirhamflow_ignored_patterns_v1"
+
+    private val defaultBlockedPhrases = listOf(
+        "otp",
+        "one time password",
+        "declined",
+        "was declined",
+        "insufficient",
+        "insufficient balance",
+        "failed",
+        "not completed",
+        "unsuccessful",
+        "reversed",
+        "cancelled",
+        "canceled",
+        "expired",
+        "reminder",
+        "due on",
+        "statement is ready"
+    )
+
+    fun getBlockedPhrases(context: Context): List<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val custom = prefs.getStringSet("phrases", emptySet()).orEmpty()
+        return (defaultBlockedPhrases + custom.map { it.lowercase(Locale.ROOT).trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    fun addBlockedPhrase(context: Context, phrase: String) {
+        val cleaned = phrase.trim().lowercase(Locale.ROOT)
+        if (cleaned.length < 2) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = prefs.getStringSet("phrases", emptySet()).orEmpty().toMutableSet()
+        current.add(cleaned)
+        prefs.edit().putStringSet("phrases", current).commit()
+    }
+
+    fun isBlockedText(context: Context, sampleText: String): Boolean {
+        val lower = sampleText.lowercase(Locale.ROOT)
+        return getBlockedPhrases(context).any { phrase -> lower.contains(phrase) }
+    }
+
+    fun isBlockedTransaction(context: Context, tx: TransactionEntity): Boolean {
+        val combined = "${tx.merchant} ${tx.categoryName} ${tx.externalId.orEmpty()}"
+        return isBlockedText(context, combined) || tx.amount <= 0.0
+    }
+}
+
 private fun formatAed(amount: Double): String {
     return String.format(Locale.US, "%.2f AED", amount)
 }
@@ -208,14 +300,17 @@ fun ExpenseAppScreen(
     var ruleVersion by remember { mutableIntStateOf(0) }
 
     val transactions = remember(rawTransactions, ruleVersion) {
-        rawTransactions.map { tx ->
-            val savedCategory = MerchantRuleStore.getSavedCategory(context, tx.merchant)
-            if (!savedCategory.isNullOrBlank() && savedCategory != tx.categoryName) {
-                tx.copy(categoryName = savedCategory)
-            } else {
-                tx
+        rawTransactions
+            .filterNot { DeletedTransactionStore.isDeleted(context, it) }
+            .filterNot { IgnoredSmsFilter.isBlockedTransaction(context, it) }
+            .map { tx ->
+                val savedCategory = MerchantRuleStore.getSavedCategory(context, tx.merchant)
+                if (!savedCategory.isNullOrBlank() && savedCategory != tx.categoryName) {
+                    tx.copy(categoryName = savedCategory)
+                } else {
+                    tx
+                }
             }
-        }
     }
 
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
@@ -232,6 +327,7 @@ fun ExpenseAppScreen(
 
     var selectedCategoryDetail by remember { mutableStateOf<String?>(null) }
     var movingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+    var deletingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
 
     var hasSmsPermission by remember {
         mutableStateOf(
@@ -269,6 +365,29 @@ fun ExpenseAppScreen(
         statusMessage = "تم نقل (${tx.merchant}) إلى $targetCategory وحُفظ للمرة القادمة"
     }
 
+    suspend fun deleteTransactionItem(tx: TransactionEntity, blockMerchantToo: Boolean = false) {
+        withContext(Dispatchers.IO) {
+            DeletedTransactionStore.markDeleted(context, tx)
+            if (blockMerchantToo && tx.merchant.isNotBlank()) {
+                IgnoredSmsFilter.addBlockedPhrase(context, tx.merchant.trim().lowercase(Locale.ROOT))
+            }
+            try {
+                val method = dao.javaClass.methods.firstOrNull { m ->
+                    m.name.contains("delete", ignoreCase = true) && m.parameterTypes.size == 1
+                }
+                method?.invoke(dao, tx)
+            } catch (_: Throwable) {
+            }
+        }
+        ruleVersion++
+        refreshStatuses()
+        statusMessage = if (blockMerchantToo) {
+            "تم حذف (${tx.merchant}) وحظر هذا النمط مستقبلاً"
+        } else {
+            "تم حذف عملية (${tx.merchant} • ${formatAed(tx.amount)})"
+        }
+    }
+
     suspend fun syncSmsNow() {
         if (!hasSmsPermission) {
             permissionLauncher.launch(Manifest.permission.READ_SMS)
@@ -279,9 +398,21 @@ fun ExpenseAppScreen(
             val currentSettings = dao.getSettingsOnce() ?: BudgetSettingsEntity()
             val parsedList = smsReader.readNewExpenseTransactions(currentSettings.lastSmsScanMillis)
             var addedCount = 0
+            var skippedCount = 0
             var maxDate = currentSettings.lastSmsScanMillis
 
             for (rawTx in parsedList) {
+                if (rawTx.dateMillis > maxDate) {
+                    maxDate = rawTx.dateMillis
+                }
+                if (
+                    DeletedTransactionStore.isDeleted(context, rawTx) ||
+                    IgnoredSmsFilter.isBlockedTransaction(context, rawTx)
+                ) {
+                    skippedCount++
+                    continue
+                }
+
                 val savedCategory = MerchantRuleStore.getSavedCategory(context, rawTx.merchant)
                 val tx = if (!savedCategory.isNullOrBlank()) rawTx.copy(categoryName = savedCategory) else rawTx
 
@@ -291,15 +422,12 @@ fun ExpenseAppScreen(
                     val insertedId = dao.insertTransaction(tx)
                     if (insertedId != -1L) addedCount++
                 }
-                if (tx.dateMillis > maxDate) {
-                    maxDate = tx.dateMillis
-                }
             }
 
             dao.saveSettings(currentSettings.copy(lastSmsScanMillis = maxDate))
             ruleVersion++
             refreshStatuses()
-            statusMessage = "تم الفحص: أُضيفت $addedCount عملية جديدة."
+            statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount"
         } finally {
             isScanning = false
         }
@@ -706,14 +834,23 @@ fun ExpenseAppScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
 
-                            Text(
-                                text = "$sign${formatAed(tx.amount)}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = amountColor,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "$sign${formatAed(tx.amount)}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = amountColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(onClick = { deletingTransaction = tx }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "حذف العملية",
+                                        tint = CoralAccent
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -752,7 +889,7 @@ fun ExpenseAppScreen(
                         )
                     }
                     ArabicBidiText(
-                        text = "اضغط على أي مصروف لنقله إلى فئة أخرى",
+                        text = "اضغط على المصروف لنقله أو على أيقونة الحذف لإزالته",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -790,7 +927,7 @@ fun ExpenseAppScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -812,13 +949,25 @@ fun ExpenseAppScreen(
                                             maxLines = 1
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "$sign${formatAed(tx.amount)}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = amountColor,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "$sign${formatAed(tx.amount)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = amountColor,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        IconButton(onClick = {
+                                            selectedCategoryDetail = null
+                                            deletingTransaction = tx
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "حذف العملية",
+                                                tint = CoralAccent
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -828,6 +977,53 @@ fun ExpenseAppScreen(
             confirmButton = {
                 TextButton(onClick = { selectedCategoryDetail = null }) {
                     ArabicBidiText("إغلاق", color = EmeraldAccent)
+                }
+            }
+        )
+    }
+
+    deletingTransaction?.let { tx ->
+        AlertDialog(
+            containerColor = CharcoalCard,
+            onDismissRequest = { deletingTransaction = null },
+            title = {
+                ArabicBidiText(
+                    text = "تأكيد حذف العملية",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                ArabicBidiText(
+                    text = "هل تريد حذف (${tx.merchant}) بقيمة ${formatAed(tx.amount)}؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            deleteTransactionItem(tx, blockMerchantToo = true)
+                            deletingTransaction = null
+                        }
+                    }) {
+                        ArabicBidiText("حذف ومنع مستقبلاً", color = CoralAccent, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            deleteTransactionItem(tx, blockMerchantToo = false)
+                            deletingTransaction = null
+                        }
+                    }) {
+                        ArabicBidiText("حذف هذه العملية فقط", color = AmberAccent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingTransaction = null }) {
+                    ArabicBidiText("إلغاء", color = TextSecondary)
                 }
             }
         )
