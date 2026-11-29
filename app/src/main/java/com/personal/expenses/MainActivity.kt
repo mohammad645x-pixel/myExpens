@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -149,6 +151,9 @@ fun ExpenseAppScreen(
     var editingCategory by remember { mutableStateOf<CategoryLimitEntity?>(null) }
     var categoryLimitInput by remember { mutableStateOf("") }
 
+    var selectedCategoryDetail by remember { mutableStateOf<String?>(null) }
+    var movingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+
     var hasSmsPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
@@ -170,6 +175,15 @@ fun ExpenseAppScreen(
     suspend fun refreshStatuses() {
         dailyStatus = repo.computeDailyGeneralStatus()
         categoryStatuses = repo.computeCategoryStatuses()
+    }
+
+    suspend fun moveTransactionToCategory(tx: TransactionEntity, targetCategory: String) {
+        if (tx.categoryName == targetCategory) return
+        val updated = tx.copy(categoryName = targetCategory)
+        // Room @Insert(onConflict = OnConflictStrategy.REPLACE) يحدّث السجل بنفس id
+        dao.insertTransaction(updated)
+        refreshStatuses()
+        statusMessage = "تم نقل (${tx.merchant}) إلى فئة: $targetCategory"
     }
 
     suspend fun syncSmsNow() {
@@ -451,7 +465,7 @@ fun ExpenseAppScreen(
             if (selectedTab == AppTab.LIMITS) {
                 item {
                     ArabicBidiText(
-                        text = "حدود الفئات",
+                        text = "حدود الفئات (اضغط على الفئة لعرض عملياتها)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -468,7 +482,10 @@ fun ExpenseAppScreen(
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { selectedCategoryDetail = rule.categoryName }
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -518,7 +535,7 @@ fun ExpenseAppScreen(
                                 }) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
-                                        contentDescription = "تعديل",
+                                        contentDescription = "تعديل الحد",
                                         tint = EmeraldAccent
                                     )
                                 }
@@ -553,7 +570,7 @@ fun ExpenseAppScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ArabicBidiText(
-                            text = if (selectedTab == AppTab.HOME) "أحدث العمليات" else "كل العمليات (${transactions.size})",
+                            text = if (selectedTab == AppTab.HOME) "أحدث العمليات (اضغط لتغيير الفئة)" else "كل العمليات (${transactions.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
@@ -595,7 +612,10 @@ fun ExpenseAppScreen(
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { movingTransaction = tx }
                     ) {
                         Row(
                             modifier = Modifier
@@ -634,7 +654,7 @@ fun ExpenseAppScreen(
                                         ArabicBidiText(
                                             text = tx.categoryName,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary,
+                                            color = EmeraldAccent,
                                             maxLines = 1
                                         )
                                         Text(
@@ -660,6 +680,197 @@ fun ExpenseAppScreen(
                 }
             }
         }
+    }
+
+    selectedCategoryDetail?.let { categoryName ->
+        val categoryTxs = transactions.filter { it.categoryName == categoryName }
+        val categorySpent = categoryTxs
+            .filter { it.type != TxType.INCOME }
+            .sumOf { it.amount }
+
+        AlertDialog(
+            containerColor = CharcoalCard,
+            onDismissRequest = { selectedCategoryDetail = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ArabicBidiText(
+                        text = categoryName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ArabicBidiText(
+                            text = "إجمالي الصرف في الفئة:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = formatAed(categorySpent),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    ArabicBidiText(
+                        text = "اضغط على أي عملية لنقلها إلى فئة أخرى",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+            },
+            text = {
+                if (categoryTxs.isEmpty()) {
+                    ArabicBidiText(
+                        text = "لا توجد عمليات مسجلة ضمن هذه الفئة.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(categoryTxs, key = { it.id }) { tx ->
+                            val isIncome = tx.type == TxType.INCOME
+                            val sign = if (isIncome) "+" else "-"
+                            val amountColor = if (isIncome) EmeraldAccent else TextPrimary
+                            val dateStr = remember(tx.dateMillis) {
+                                SimpleDateFormat("dd MMM • HH:mm", Locale.US).format(Date(tx.dateMillis))
+                            }
+
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedCategoryDetail = null
+                                        movingTransaction = tx
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        ArabicBidiText(
+                                            text = tx.merchant,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = dateStr,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "$sign${formatAed(tx.amount)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = amountColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedCategoryDetail = null }) {
+                    ArabicBidiText("إغلاق", color = EmeraldAccent)
+                }
+            }
+        )
+    }
+
+    movingTransaction?.let { tx ->
+        val availableCategories = remember(categoryLimits, tx.categoryName) {
+            val fromRules = categoryLimits.map { it.categoryName }
+            if (tx.categoryName !in fromRules) listOf(tx.categoryName) + fromRules else fromRules
+        }
+
+        AlertDialog(
+            containerColor = CharcoalCard,
+            onDismissRequest = { movingTransaction = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ArabicBidiText(
+                        text = "نقل العملية إلى فئة أخرى",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    ArabicBidiText(
+                        text = "${tx.merchant} • ${formatAed(tx.amount)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(availableCategories, key = { it }) { catName ->
+                        val isCurrent = catName == tx.categoryName
+                        val borderColor = if (isCurrent) EmeraldAccent else CharcoalBorder
+                        val bgColor = if (isCurrent) EmeraldAccent.copy(alpha = 0.14f) else CharcoalSurface
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(bgColor)
+                                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    scope.launch {
+                                        moveTransactionToCategory(tx, catName)
+                                        movingTransaction = null
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArabicBidiText(
+                                text = catName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isCurrent) EmeraldAccent else TextPrimary,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                            )
+                            if (isCurrent) {
+                                ArabicBidiText(
+                                    text = "الحالية",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { movingTransaction = null }) {
+                    ArabicBidiText("إلغاء", color = TextSecondary)
+                }
+            }
+        )
     }
 
     if (showDailyDialog) {
