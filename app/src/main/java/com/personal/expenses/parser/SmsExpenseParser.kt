@@ -29,8 +29,9 @@ object SmsExpenseParser {
         val lower = text.lowercase()
 
         val isDeposit = text.contains("إيداع") || text.contains("ايداع") ||
-            text.contains("تم إضافة") || lower.contains("deposit") || lower.contains("credited") ||
-            lower.contains("salary")
+            text.contains("تم إضافة") || text.contains("راتب") || text.contains("تحويل وارد") ||
+            text.contains("استلمت") || text.contains("تم استلام") ||
+            lower.contains("deposit") || lower.contains("credited") || lower.contains("salary")
         val isOtp = lower.contains("otp") || lower.contains("one time password") || text.contains("رمز التحقق")
         val isBalanceOnly = (text.contains("الرصيد هو") || lower.startsWith("balance")) &&
             !lower.contains("purchase") && !text.contains("تم خصم")
@@ -43,12 +44,12 @@ object SmsExpenseParser {
             .find(text)?.groupValues?.get(1)
 
         if (isDeposit) {
-            val amount = Regex("""(?:AED\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*AED)""", RegexOption.IGNORE_CASE)
-                .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
+            val amount = Regex("""(?:AED\s*([0-9,]+(?:\.[0-9]+)?)|([0-9,]+(?:\.[0-9]+)?)\s*AED)""", RegexOption.IGNORE_CASE)
+                .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).replace(",", "").toDoubleOrNull() }
                 ?: return null
             val source = when {
                 lower.contains("salary") || text.contains("راتب") -> "راتب"
-                lower.contains("transfer") || text.contains("تحويل") -> "تحويل وارد"
+                lower.contains("transfer") || text.contains("تحويل") || text.contains("استلمت") -> "تحويل وارد"
                 else -> "إيداع وارد"
             }
             return ParsedTransaction(
@@ -63,8 +64,8 @@ object SmsExpenseParser {
         }
 
         if (lower.contains("purchase of aed") || lower.contains("was successfully completed")) {
-            val amount = Regex("""purchase of AED\s*([0-9]+(?:\.[0-9]+)?)|AED\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
-                .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
+            val amount = Regex("""purchase of AED\s*([0-9,]+(?:\.[0-9]+)?)|AED\s*([0-9,]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+                .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).replace(",", "").toDoubleOrNull() }
                 ?: return null
 
             val merchant = Regex("""\bat\s+(.+?)\s+using\b""", RegexOption.IGNORE_CASE)
@@ -83,8 +84,8 @@ object SmsExpenseParser {
         }
 
         if (text.contains("تم خصم")) {
-            val amount = Regex("""تم خصم\s+([0-9]+(?:\.[0-9]+)?)\s*AED""", RegexOption.IGNORE_CASE)
-                .find(text)?.groupValues?.get(1)?.toDoubleOrNull() ?: return null
+            val amount = Regex("""تم خصم\s+([0-9,]+(?:\.[0-9]+)?)\s*AED""", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: return null
             val account = Regex("""حسابك\s+([A-Za-z0-9*]+)""").find(text)?.groupValues?.get(1) ?: "الحساب"
 
             return ParsedTransaction(
