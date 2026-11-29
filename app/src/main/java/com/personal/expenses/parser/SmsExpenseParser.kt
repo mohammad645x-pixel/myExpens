@@ -43,7 +43,7 @@ object SmsExpenseParser {
             .find(text)?.groupValues?.get(1)
 
         if (isDeposit) {
-            val amount = Regex("""(?:AED\s*([0-9]+(?:\\.[0-9]+)?)|([0-9]+(?:\\.[0-9]+)?)\s*AED)""", RegexOption.IGNORE_CASE)
+            val amount = Regex("""(?:AED\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*AED)""", RegexOption.IGNORE_CASE)
                 .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
                 ?: return null
             val source = when {
