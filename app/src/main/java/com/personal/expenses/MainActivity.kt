@@ -25,7 +25,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.personal.expenses.data.*
@@ -67,6 +70,34 @@ private enum class AppTab(val label: String, val badge: String) {
     LIMITS("الحدود", "L")
 }
 
+private fun formatAed(amount: Double): String {
+    return String.format(Locale.US, "%.2f AED", amount)
+}
+
+@Composable
+private fun ArabicBidiText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: androidx.compose.ui.text.TextStyle = LocalTextStyle.current,
+    color: Color = TextPrimary,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = Int.MAX_VALUE
+) {
+    val mergedStyle = style.merge(
+        androidx.compose.ui.text.TextStyle(
+            textDirection = TextDirection.ContentOrRtl,
+            fontWeight = fontWeight ?: style.fontWeight
+        )
+    )
+    Text(
+        text = text,
+        modifier = modifier,
+        style = mergedStyle,
+        color = color,
+        maxLines = maxLines
+    )
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,12 +106,14 @@ class MainActivity : ComponentActivity() {
         val smsReader = SmsReader(this)
 
         setContent {
-            MaterialTheme(colorScheme = ExpenTrackDarkColors) {
-                ExpenseAppScreen(
-                    dao = db.expenseDao(),
-                    repo = repo,
-                    smsReader = smsReader
-                )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                MaterialTheme(colorScheme = ExpenTrackDarkColors) {
+                    ExpenseAppScreen(
+                        dao = db.expenseDao(),
+                        repo = repo,
+                        smsReader = smsReader
+                    )
+                }
             }
         }
     }
@@ -212,7 +245,7 @@ fun ExpenseAppScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
+                            ArabicBidiText(
                                 text = statusMessage,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
@@ -239,7 +272,7 @@ fun ExpenseAppScreen(
                                 color = if (selectedTab == tab) EmeraldAccent else TextSecondary
                             )
                         },
-                        label = { Text(tab.label) }
+                        label = { ArabicBidiText(tab.label, color = TextPrimary) }
                     )
                 }
             }
@@ -276,9 +309,11 @@ fun ExpenseAppScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
+                        ArabicBidiText(
                             text = if (isScanning) "جاري الفحص..." else "فحص SMS",
-                            fontWeight = FontWeight.Bold
+                            color = Color(0xFF071A0E),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
 
@@ -303,7 +338,12 @@ fun ExpenseAppScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("إيداع يدوي", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        ArabicBidiText(
+                            text = "إيداع يدوي",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -332,7 +372,7 @@ fun ExpenseAppScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
+                                    ArabicBidiText(
                                         text = "مصروف اليوم والحد العام",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextSecondary,
@@ -342,12 +382,12 @@ fun ExpenseAppScreen(
                                         dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString()
                                         showDailyDialog = true
                                     }) {
-                                        Text("تعديل الحد", color = EmeraldAccent)
+                                        ArabicBidiText("تعديل الحد", color = EmeraldAccent)
                                     }
                                 }
 
                                 Text(
-                                    text = "${String.format("%.2f", st.spent)} AED",
+                                    text = formatAed(st.spent),
                                     style = MaterialTheme.typography.headlineMedium,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -371,19 +411,36 @@ fun ExpenseAppScreen(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "الحد: ${String.format("%.2f", st.limit)} AED",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
-                                    Text(
-                                        text = "المتبقي: ${String.format("%.2f", st.remaining)} AED (${st.usagePercent.toInt()}%)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = barColor,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        ArabicBidiText(
+                                            text = "الحد:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = formatAed(st.limit),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        ArabicBidiText(
+                                            text = "المتبقي:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = barColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${formatAed(st.remaining)} (${st.usagePercent.toInt()}%)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = barColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -393,7 +450,7 @@ fun ExpenseAppScreen(
 
             if (selectedTab == AppTab.LIMITS) {
                 item {
-                    Text(
+                    ArabicBidiText(
                         text = "حدود الفئات",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
@@ -422,18 +479,38 @@ fun ExpenseAppScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ArabicBidiText(
                                         text = "${rule.categoryName} • $periodLabel",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = TextPrimary,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    Text(
-                                        text = "المستهلك ${String.format("%.2f", spentVal)} من ${String.format("%.2f", rule.limitAmount)} AED",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        ArabicBidiText(
+                                            text = "المستهلك",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = formatAed(spentVal),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                        ArabicBidiText(
+                                            text = "من",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = formatAed(rule.limitAmount),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
                                 }
                                 IconButton(onClick = {
                                     editingCategory = rule
@@ -475,7 +552,7 @@ fun ExpenseAppScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
+                        ArabicBidiText(
                             text = if (selectedTab == AppTab.HOME) "أحدث العمليات" else "كل العمليات (${transactions.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
@@ -483,7 +560,7 @@ fun ExpenseAppScreen(
                         )
                         if (selectedTab == AppTab.HOME && transactions.size > 6) {
                             TextButton(onClick = { selectedTab = AppTab.TRANSACTIONS }) {
-                                Text("عرض الكل", color = EmeraldAccent)
+                                ArabicBidiText("عرض الكل", color = EmeraldAccent)
                             }
                         }
                     }
@@ -496,7 +573,7 @@ fun ExpenseAppScreen(
                             colors = CardDefaults.cardColors(containerColor = CharcoalCard),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
+                            ArabicBidiText(
                                 text = "لا توجد عمليات مسجلة بعد. اضغط (فحص SMS) أو (+ إيداع يدوي).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
@@ -512,7 +589,7 @@ fun ExpenseAppScreen(
                     val amountColor = if (isIncome) EmeraldAccent else TextPrimary
                     val badgeBg = if (isIncome) EmeraldAccent.copy(alpha = 0.14f) else CharcoalSurface
                     val dateStr = remember(tx.dateMillis) {
-                        SimpleDateFormat("dd MMM • HH:mm", Locale.getDefault()).format(Date(tx.dateMillis))
+                        SimpleDateFormat("dd MMM • HH:mm", Locale.US).format(Date(tx.dateMillis))
                     }
 
                     Card(
@@ -545,27 +622,35 @@ fun ExpenseAppScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Column {
-                                    Text(
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    ArabicBidiText(
                                         text = tx.merchant,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = TextPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
-                                    Text(
-                                        text = "${tx.categoryName} • $dateStr",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        maxLines = 1
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ArabicBidiText(
+                                            text = tx.categoryName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "• $dateStr",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Text(
-                                text = "$sign${String.format("%.2f", tx.amount)} AED",
+                                text = "$sign${formatAed(tx.amount)}",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = amountColor,
                                 fontWeight = FontWeight.Bold
@@ -581,7 +666,7 @@ fun ExpenseAppScreen(
         AlertDialog(
             containerColor = CharcoalCard,
             onDismissRequest = { showDailyDialog = false },
-            title = { Text("تعديل الحد اليومي العام (AED)", color = TextPrimary) },
+            title = { ArabicBidiText("تعديل الحد اليومي العام (AED)", color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = dailyInput,
@@ -596,14 +681,14 @@ fun ExpenseAppScreen(
                         scope.launch {
                             repo.updateDailyGeneralLimit(value, enabled = true)
                             refreshStatuses()
-                            statusMessage = "تم تحديث الحد اليومي إلى $value AED"
+                            statusMessage = "تم تحديث الحد اليومي إلى ${formatAed(value)}"
                         }
                     }
                     showDailyDialog = false
-                }) { Text("حفظ", color = EmeraldAccent) }
+                }) { ArabicBidiText("حفظ", color = EmeraldAccent) }
             },
             dismissButton = {
-                TextButton(onClick = { showDailyDialog = false }) { Text("إلغاء", color = TextSecondary) }
+                TextButton(onClick = { showDailyDialog = false }) { ArabicBidiText("إلغاء", color = TextSecondary) }
             }
         )
     }
@@ -612,7 +697,7 @@ fun ExpenseAppScreen(
         AlertDialog(
             containerColor = CharcoalCard,
             onDismissRequest = { editingCategory = null },
-            title = { Text("تعديل حد: ${rule.categoryName}", color = TextPrimary) },
+            title = { ArabicBidiText("تعديل حد: ${rule.categoryName}", color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = categoryLimitInput,
@@ -632,14 +717,14 @@ fun ExpenseAppScreen(
                                 enabled = true
                             )
                             refreshStatuses()
-                            statusMessage = "تم تحديث حد ${rule.categoryName} إلى $value AED"
+                            statusMessage = "تم تحديث حد ${rule.categoryName} إلى ${formatAed(value)}"
                         }
                     }
                     editingCategory = null
-                }) { Text("حفظ", color = EmeraldAccent) }
+                }) { ArabicBidiText("حفظ", color = EmeraldAccent) }
             },
             dismissButton = {
-                TextButton(onClick = { editingCategory = null }) { Text("إلغاء", color = TextSecondary) }
+                TextButton(onClick = { editingCategory = null }) { ArabicBidiText("إلغاء", color = TextSecondary) }
             }
         )
     }
@@ -648,19 +733,19 @@ fun ExpenseAppScreen(
         AlertDialog(
             containerColor = CharcoalCard,
             onDismissRequest = { showDepositDialog = false },
-            title = { Text("إضافة إيداع يدوي (AED)", color = TextPrimary) },
+            title = { ArabicBidiText("إضافة إيداع يدوي (AED)", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = depositAmountInput,
                         onValueChange = { depositAmountInput = it },
-                        label = { Text("المبلغ") },
+                        label = { ArabicBidiText("المبلغ") },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = depositNoteInput,
                         onValueChange = { depositNoteInput = it },
-                        label = { Text("ملاحظة / مصدر الإيداع") },
+                        label = { ArabicBidiText("ملاحظة / مصدر الإيداع") },
                         singleLine = true
                     )
                 }
@@ -672,14 +757,14 @@ fun ExpenseAppScreen(
                         scope.launch {
                             repo.addManualDeposit(amount = amount, note = depositNoteInput)
                             refreshStatuses()
-                            statusMessage = "تم تسجيل إيداع يدوي بقيمة $amount AED"
+                            statusMessage = "تم تسجيل إيداع يدوي بقيمة ${formatAed(amount)}"
                         }
                     }
                     showDepositDialog = false
-                }) { Text("إضافة", color = EmeraldAccent) }
+                }) { ArabicBidiText("إضافة", color = EmeraldAccent) }
             },
             dismissButton = {
-                TextButton(onClick = { showDepositDialog = false }) { Text("إلغاء", color = TextSecondary) }
+                TextButton(onClick = { showDepositDialog = false }) { ArabicBidiText("إلغاء", color = TextSecondary) }
             }
         )
     }
