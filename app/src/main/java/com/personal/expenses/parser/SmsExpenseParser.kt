@@ -28,14 +28,39 @@ object SmsExpenseParser {
         val text = body.trim()
         val lower = text.lowercase()
 
-        val isDeposit = text.contains("إيداع") || lower.contains("deposit") || lower.contains("credited")
+        val isDeposit = text.contains("إيداع") || text.contains("ايداع") ||
+            text.contains("تم إضافة") || lower.contains("deposit") || lower.contains("credited") ||
+            lower.contains("salary")
         val isOtp = lower.contains("otp") || lower.contains("one time password") || text.contains("رمز التحقق")
         val isBalanceOnly = (text.contains("الرصيد هو") || lower.startsWith("balance")) &&
             !lower.contains("purchase") && !text.contains("تم خصم")
-        if (isDeposit || isOtp || isBalanceOnly) return null
+        val isFailed = listOf("declined", "was declined", "insufficient", "failed", "not completed",
+            "unsuccessful", "reversed", "cancelled", "canceled", "pending", "مرفوض", "فشل", "قيد المعالجة")
+            .any { lower.contains(it) || text.contains(it) }
+        if (isOtp || isBalanceOnly || isFailed) return null
 
         val txId = Regex("""Transaction ID:\s*([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.get(1)
+
+        if (isDeposit) {
+            val amount = Regex("""(?:AED\s*([0-9]+(?:\\.[0-9]+)?)|([0-9]+(?:\\.[0-9]+)?)\s*AED)""", RegexOption.IGNORE_CASE)
+                .find(text)?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toDoubleOrNull() }
+                ?: return null
+            val source = when {
+                lower.contains("salary") || text.contains("راتب") -> "راتب"
+                lower.contains("transfer") || text.contains("تحويل") -> "تحويل وارد"
+                else -> "إيداع وارد"
+            }
+            return ParsedTransaction(
+                type = TxType.INCOME,
+                amount = amount,
+                merchant = source,
+                dateMillis = fallbackTimeMillis,
+                categoryName = "دخل",
+                externalId = txId,
+                rawBody = text
+            )
+        }
 
         if (lower.contains("purchase of aed") || lower.contains("was successfully completed")) {
             val amount = Regex("""purchase of AED\s*([0-9]+(?:\.[0-9]+)?)|AED\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
