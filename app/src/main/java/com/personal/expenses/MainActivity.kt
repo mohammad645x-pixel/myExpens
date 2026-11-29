@@ -1,6 +1,7 @@
 package com.personal.expenses
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,8 +31,6 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.room.Entity
-import androidx.room.PrimaryKey
 import com.personal.expenses.data.*
 import com.personal.expenses.limits.LimitStatus
 import com.personal.expenses.parser.LimitPeriod
@@ -74,35 +72,54 @@ private enum class AppTab(val label: String, val badge: String) {
     LIMITS("الحدود", "L")
 }
 
-@Entity(tableName = "merchant_category_rules")
-private data class MerchantCategoryRuleEntity(
-    @PrimaryKey val normalizedMerchant: String,
-    val categoryName: String
-)
-
 private object MerchantRuleStore {
-    private val memoryMap = mutableMapOf<String, String>()
+    private const val PREFS_NAME = "dirhamflow_rules_final_v1"
+    private val cache = mutableMapOf<String, String>()
 
     fun normalize(raw: String): String {
-        return raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        val cleaned = raw.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[0-9*#/_-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (cleaned.length >= 2) cleaned else raw.trim().lowercase(Locale.ROOT)
     }
 
-    fun getSavedCategory(context: android.content.Context, merchant: String): String? {
+    fun getAllRules(context: Context): Map<String, String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val out = mutableMapOf<String, String>()
+        for ((k, v) in prefs.all) {
+            if (v is String) out[k] = v
+        }
+        out.putAll(cache)
+        return out
+    }
+
+    fun getSavedCategory(context: Context, merchant: String): String? {
         val key = normalize(merchant)
         if (key.isBlank()) return null
-        memoryMap[key]?.let { return it }
-        val prefs = context.getSharedPreferences("dirhamflow_merchant_rules", android.content.Context.MODE_PRIVATE)
-        val saved = prefs.getString(key, null)
-        if (saved != null) memoryMap[key] = saved
-        return saved
+        cache[key]?.let { return it }
+
+        val rules = getAllRules(context)
+        rules[key]?.let {
+            cache[key] = it
+            return it
+        }
+
+        val matched = rules.entries.firstOrNull { (savedKey, _) ->
+            savedKey.length >= 3 && (key.contains(savedKey) || savedKey.contains(key))
+        }?.value
+
+        if (matched != null) cache[key] = matched
+        return matched
     }
 
-    fun saveCategoryRule(context: android.content.Context, merchant: String, categoryName: String) {
+    fun saveCategoryRule(context: Context, merchant: String, categoryName: String) {
         val key = normalize(merchant)
         if (key.isBlank()) return
-        memoryMap[key] = categoryName
-        val prefs = context.getSharedPreferences("dirhamflow_merchant_rules", android.content.Context.MODE_PRIVATE)
-        prefs.edit().putString(key, categoryName).apply()
+        cache[key] = categoryName
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(key, categoryName).commit()
     }
 }
 
@@ -184,9 +201,22 @@ fun ExpenseAppScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val transactions by dao.observeAllTransactions().collectAsState(initial = emptyList())
+    val rawTransactions by dao.observeAllTransactions().collectAsState(initial = emptyList())
     val categoryLimits by dao.observeCategoryLimits().collectAsState(initial = emptyList())
     val settings by dao.observeSettings().collectAsState(initial = null)
+
+    var ruleVersion by remember { mutableIntStateOf(0) }
+
+    val transactions = remember(rawTransactions, ruleVersion) {
+        rawTransactions.map { tx ->
+            val savedCategory = MerchantRuleStore.getSavedCategory(context, tx.merchant)
+            if (!savedCategory.isNullOrBlank() && savedCategory != tx.categoryName) {
+                tx.copy(categoryName = savedCategory)
+            } else {
+                tx
+            }
+        }
+    }
 
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
     var isScanning by remember { mutableStateOf(false) }
@@ -227,13 +257,16 @@ fun ExpenseAppScreen(
     }
 
     suspend fun moveTransactionToCategory(tx: TransactionEntity, targetCategory: String) {
-        if (tx.categoryName == targetCategory) return
         withContext(Dispatchers.IO) {
             MerchantRuleStore.saveCategoryRule(context, tx.merchant, targetCategory)
-            dao.insertTransaction(tx.copy(categoryName = targetCategory))
+            try {
+                dao.insertTransaction(tx.copy(categoryName = targetCategory))
+            } catch (_: Throwable) {
+            }
         }
+        ruleVersion++
         refreshStatuses()
-        statusMessage = "تم نقل (${tx.merchant}) إلى $targetCategory وحُفظ للمرات القادمة"
+        statusMessage = "تم نقل (${tx.merchant}) إلى $targetCategory وحُفظ للمرة القادمة"
     }
 
     suspend fun syncSmsNow() {
@@ -250,7 +283,7 @@ fun ExpenseAppScreen(
 
             for (rawTx in parsedList) {
                 val savedCategory = MerchantRuleStore.getSavedCategory(context, rawTx.merchant)
-                val tx = if (savedCategory != null) rawTx.copy(categoryName = savedCategory) else rawTx
+                val tx = if (!savedCategory.isNullOrBlank()) rawTx.copy(categoryName = savedCategory) else rawTx
 
                 val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
                 val existsExact = dao.countExactDuplicate(tx.amount, tx.merchant, tx.dateMillis) > 0
@@ -264,6 +297,7 @@ fun ExpenseAppScreen(
             }
 
             dao.saveSettings(currentSettings.copy(lastSmsScanMillis = maxDate))
+            ruleVersion++
             refreshStatuses()
             statusMessage = "تم الفحص: أُضيفت $addedCount عملية جديدة."
         } finally {
@@ -472,7 +506,7 @@ fun ExpenseAppScreen(
             if (selectedTab == AppTab.HOME || selectedTab == AppTab.LIMITS) {
                 item {
                     ArabicBidiText(
-                        text = "جميع الفئات (اضغط على الفئة لعرض مصروفاتها وتغيير فئتها)",
+                        text = "جميع الفئات (اضغط على الفئة لعرض مصروفاتها)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -480,19 +514,19 @@ fun ExpenseAppScreen(
                 }
 
                 items(categoryLimits, key = { it.categoryName }) { rule ->
-                    val status = categoryStatuses.find { it.label == rule.categoryName }
-                    val spentVal = status?.spent ?: 0.0
+                    val categoryTxs = transactions.filter {
+                        it.categoryName == rule.categoryName && it.type != TxType.INCOME
+                    }
+                    val spentVal = categoryTxs.sumOf { it.amount }
                     val ratio = if (rule.limitAmount > 0.0) (spentVal / rule.limitAmount).toFloat().coerceIn(0f, 1f) else 0f
                     val periodLabel = if (rule.period == LimitPeriod.DAILY) "يومي" else "شهري"
                     val progressColor = if (ratio >= 0.9f) CoralAccent else EmeraldAccent
 
                     Card(
+                        onClick = { selectedCategoryDetail = rule.categoryName },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { selectedCategoryDetail = rule.categoryName }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -508,7 +542,7 @@ fun ExpenseAppScreen(
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     ArabicBidiText(
-                                        text = "${rule.categoryName} • $periodLabel",
+                                        text = "${rule.categoryName} • $periodLabel (${categoryTxs.size})",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = TextPrimary,
                                         fontWeight = FontWeight.SemiBold
@@ -568,7 +602,7 @@ fun ExpenseAppScreen(
             }
 
             if (selectedTab == AppTab.HOME || selectedTab == AppTab.TRANSACTIONS) {
-                val visibleTransactions = if (selectedTab == AppTab.HOME) transactions.take(6) else transactions
+                val visibleTransactions = if (selectedTab == AppTab.HOME) transactions.take(8) else transactions
 
                 item {
                     Row(
@@ -582,7 +616,7 @@ fun ExpenseAppScreen(
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
-                        if (selectedTab == AppTab.HOME && transactions.size > 6) {
+                        if (selectedTab == AppTab.HOME && transactions.size > 8) {
                             TextButton(onClick = { selectedTab = AppTab.TRANSACTIONS }) {
                                 ArabicBidiText("عرض الكل", color = EmeraldAccent)
                             }
@@ -617,12 +651,10 @@ fun ExpenseAppScreen(
                     }
 
                     Card(
+                        onClick = { movingTransaction = tx },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { movingTransaction = tx }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
@@ -659,7 +691,7 @@ fun ExpenseAppScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ArabicBidiText(
-                                            text = tx.categoryName,
+                                            text = "${tx.categoryName} ✎",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = EmeraldAccent,
                                             maxLines = 1
@@ -720,7 +752,7 @@ fun ExpenseAppScreen(
                         )
                     }
                     ArabicBidiText(
-                        text = "اضغط على أي مصروف لنقله إلى فئة أخرى وحفظه",
+                        text = "اضغط على أي مصروف لنقله إلى فئة أخرى",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -747,15 +779,13 @@ fun ExpenseAppScreen(
                             }
 
                             Card(
+                                onClick = {
+                                    selectedCategoryDetail = null
+                                    movingTransaction = tx
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        selectedCategoryDetail = null
-                                        movingTransaction = tx
-                                    }
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -769,7 +799,7 @@ fun ExpenseAppScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         ArabicBidiText(
-                                            text = tx.merchant,
+                                            text = "${tx.merchant} ✎",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = TextPrimary,
                                             fontWeight = FontWeight.SemiBold,
@@ -838,35 +868,40 @@ fun ExpenseAppScreen(
                         val borderColor = if (isCurrent) EmeraldAccent else CharcoalBorder
                         val bgColor = if (isCurrent) EmeraldAccent.copy(alpha = 0.14f) else CharcoalSurface
 
-                        Row(
+                        Card(
+                            onClick = {
+                                scope.launch {
+                                    moveTransactionToCategory(tx, catName)
+                                    movingTransaction = null
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = bgColor),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(bgColor)
                                 .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    scope.launch {
-                                        moveTransactionToCategory(tx, catName)
-                                        movingTransaction = null
-                                    }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArabicBidiText(
-                                text = catName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (isCurrent) EmeraldAccent else TextPrimary,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                            )
-                            if (isCurrent) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 ArabicBidiText(
-                                    text = "الحالية",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldAccent,
-                                    fontWeight = FontWeight.Bold
+                                    text = catName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isCurrent) EmeraldAccent else TextPrimary,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
                                 )
+                                if (isCurrent) {
+                                    ArabicBidiText(
+                                        text = "الحالية",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
