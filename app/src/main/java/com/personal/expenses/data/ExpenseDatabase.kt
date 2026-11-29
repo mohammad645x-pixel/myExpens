@@ -57,6 +57,12 @@ interface ExpenseDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTransaction(tx: TransactionEntity): Long
 
+    @Update
+    suspend fun updateTransaction(tx: TransactionEntity)
+
+    @Delete
+    suspend fun deleteTransaction(tx: TransactionEntity)
+
     @Query("SELECT * FROM category_limits")
     fun observeCategoryLimits(): Flow<List<CategoryLimitEntity>>
 
