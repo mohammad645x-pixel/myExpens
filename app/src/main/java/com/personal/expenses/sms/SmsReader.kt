@@ -43,7 +43,7 @@ class SmsReader(private val context: Context) {
                             dateMillis = parsed.dateMillis,
                             excludeFromDailyLimit = autoExclude,
                             externalId = parsed.externalId,
-                            rawSms = parsed.rawBody
+                            rawSms = null // Do not retain the original bank SMS after parsing
                         )
                     )
                 }
