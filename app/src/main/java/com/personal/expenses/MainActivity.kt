@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -25,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -33,12 +31,16 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 import com.personal.expenses.data.*
 import com.personal.expenses.limits.LimitStatus
 import com.personal.expenses.parser.LimitPeriod
 import com.personal.expenses.parser.TxType
 import com.personal.expenses.sms.SmsReader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -52,7 +54,7 @@ private val CoralAccent = Color(0xFFEF4444)
 private val TextPrimary = Color(0xFFF3F6FA)
 private val TextSecondary = Color(0xFF9AA6B2)
 
-private val ExpenTrackDarkColors = darkColorScheme(
+private val DirhamFlowDarkColors = darkColorScheme(
     primary = EmeraldAccent,
     onPrimary = Color(0xFF071A0E),
     secondary = AmberAccent,
@@ -72,8 +74,59 @@ private enum class AppTab(val label: String, val badge: String) {
     LIMITS("الحدود", "L")
 }
 
+@Entity(tableName = "merchant_category_rules")
+private data class MerchantCategoryRuleEntity(
+    @PrimaryKey val normalizedMerchant: String,
+    val categoryName: String
+)
+
+private object MerchantRuleStore {
+    private val memoryMap = mutableMapOf<String, String>()
+
+    fun normalize(raw: String): String {
+        return raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+    }
+
+    fun getSavedCategory(context: android.content.Context, merchant: String): String? {
+        val key = normalize(merchant)
+        if (key.isBlank()) return null
+        memoryMap[key]?.let { return it }
+        val prefs = context.getSharedPreferences("dirhamflow_merchant_rules", android.content.Context.MODE_PRIVATE)
+        val saved = prefs.getString(key, null)
+        if (saved != null) memoryMap[key] = saved
+        return saved
+    }
+
+    fun saveCategoryRule(context: android.content.Context, merchant: String, categoryName: String) {
+        val key = normalize(merchant)
+        if (key.isBlank()) return
+        memoryMap[key] = categoryName
+        val prefs = context.getSharedPreferences("dirhamflow_merchant_rules", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString(key, categoryName).apply()
+    }
+}
+
 private fun formatAed(amount: Double): String {
     return String.format(Locale.US, "%.2f AED", amount)
+}
+
+@Composable
+private fun DirhamFlowLogoBadge() {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(EmeraldAccent.copy(alpha = 0.16f))
+            .border(1.dp, EmeraldAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "DF",
+            color = EmeraldAccent,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
 }
 
 @Composable
@@ -109,7 +162,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                MaterialTheme(colorScheme = ExpenTrackDarkColors) {
+                MaterialTheme(colorScheme = DirhamFlowDarkColors) {
                     ExpenseAppScreen(
                         dao = db.expenseDao(),
                         repo = repo,
@@ -139,14 +192,10 @@ fun ExpenseAppScreen(
     var isScanning by remember { mutableStateOf(false) }
     var dailyStatus by remember { mutableStateOf<LimitStatus?>(null) }
     var categoryStatuses by remember { mutableStateOf<List<LimitStatus>>(emptyList()) }
-    var statusMessage by remember { mutableStateOf("ExpenTrack • جاهز محلياً بدون إنترنت") }
+    var statusMessage by remember { mutableStateOf("DirhamFlow • جاهز محلياً بدون إنترنت") }
 
     var showDailyDialog by remember { mutableStateOf(false) }
     var dailyInput by remember { mutableStateOf("") }
-
-    var showDepositDialog by remember { mutableStateOf(false) }
-    var depositAmountInput by remember { mutableStateOf("") }
-    var depositNoteInput by remember { mutableStateOf("إيداع يدوي") }
 
     var editingCategory by remember { mutableStateOf<CategoryLimitEntity?>(null) }
     var categoryLimitInput by remember { mutableStateOf("") }
@@ -179,11 +228,12 @@ fun ExpenseAppScreen(
 
     suspend fun moveTransactionToCategory(tx: TransactionEntity, targetCategory: String) {
         if (tx.categoryName == targetCategory) return
-        val updated = tx.copy(categoryName = targetCategory)
-        // Room @Insert(onConflict = OnConflictStrategy.REPLACE) يحدّث السجل بنفس id
-        dao.insertTransaction(updated)
+        withContext(Dispatchers.IO) {
+            MerchantRuleStore.saveCategoryRule(context, tx.merchant, targetCategory)
+            dao.insertTransaction(tx.copy(categoryName = targetCategory))
+        }
         refreshStatuses()
-        statusMessage = "تم نقل (${tx.merchant}) إلى فئة: $targetCategory"
+        statusMessage = "تم نقل (${tx.merchant}) إلى $targetCategory وحُفظ للمرات القادمة"
     }
 
     suspend fun syncSmsNow() {
@@ -198,7 +248,10 @@ fun ExpenseAppScreen(
             var addedCount = 0
             var maxDate = currentSettings.lastSmsScanMillis
 
-            for (tx in parsedList) {
+            for (rawTx in parsedList) {
+                val savedCategory = MerchantRuleStore.getSavedCategory(context, rawTx.merchant)
+                val tx = if (savedCategory != null) rawTx.copy(categoryName = savedCategory) else rawTx
+
                 val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
                 val existsExact = dao.countExactDuplicate(tx.amount, tx.merchant, tx.dateMillis) > 0
                 if (!existsByExt && !existsExact) {
@@ -240,22 +293,10 @@ fun ExpenseAppScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(EmeraldAccent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "E",
-                                color = EmeraldAccent,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        DirhamFlowLogoBadge()
                         Column {
                             Text(
-                                text = "ExpenTrack",
+                                text = "DirhamFlow",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -301,64 +342,30 @@ fun ExpenseAppScreen(
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = { scope.launch { syncSmsNow() } },
+                    enabled = !isScanning,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldAccent,
+                        contentColor = Color(0xFF071A0E)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
-                    Button(
-                        onClick = { scope.launch { syncSmsNow() } },
-                        enabled = !isScanning,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EmeraldAccent,
-                            contentColor = Color(0xFF071A0E)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        ArabicBidiText(
-                            text = if (isScanning) "جاري الفحص..." else "فحص SMS",
-                            color = Color(0xFF071A0E),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            depositAmountInput = ""
-                            depositNoteInput = "إيداع يدوي"
-                            showDepositDialog = true
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        border = ButtonDefaults.outlinedButtonBorder.copy(
-                            brush = SolidColor(CharcoalBorder)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            tint = TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        ArabicBidiText(
-                            text = "إيداع يدوي",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    ArabicBidiText(
+                        text = if (isScanning) "جاري الفحص..." else "فحص SMS",
+                        color = Color(0xFF071A0E),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
 
@@ -462,10 +469,10 @@ fun ExpenseAppScreen(
                 }
             }
 
-            if (selectedTab == AppTab.LIMITS) {
+            if (selectedTab == AppTab.HOME || selectedTab == AppTab.LIMITS) {
                 item {
                     ArabicBidiText(
-                        text = "حدود الفئات (اضغط على الفئة لعرض عملياتها)",
+                        text = "جميع الفئات (اضغط على الفئة لعرض مصروفاتها وتغيير فئتها)",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -570,7 +577,7 @@ fun ExpenseAppScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ArabicBidiText(
-                            text = if (selectedTab == AppTab.HOME) "أحدث العمليات (اضغط لتغيير الفئة)" else "كل العمليات (${transactions.size})",
+                            text = if (selectedTab == AppTab.HOME) "أحدث العمليات (اضغط لنقل الفئة)" else "كل العمليات (${transactions.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
@@ -591,7 +598,7 @@ fun ExpenseAppScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             ArabicBidiText(
-                                text = "لا توجد عمليات مسجلة بعد. اضغط (فحص SMS) أو (+ إيداع يدوي).",
+                                text = "لا توجد عمليات مسجلة بعد. اضغط (فحص SMS).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(18.dp)
@@ -713,7 +720,7 @@ fun ExpenseAppScreen(
                         )
                     }
                     ArabicBidiText(
-                        text = "اضغط على أي عملية لنقلها إلى فئة أخرى",
+                        text = "اضغط على أي مصروف لنقله إلى فئة أخرى وحفظه",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -722,7 +729,7 @@ fun ExpenseAppScreen(
             text = {
                 if (categoryTxs.isEmpty()) {
                     ArabicBidiText(
-                        text = "لا توجد عمليات مسجلة ضمن هذه الفئة.",
+                        text = "لا توجد مصروفات مسجلة ضمن هذه الفئة.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -808,7 +815,7 @@ fun ExpenseAppScreen(
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ArabicBidiText(
-                        text = "نقل العملية إلى فئة أخرى",
+                        text = "نقل المصروف إلى فئة أخرى",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -936,46 +943,6 @@ fun ExpenseAppScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editingCategory = null }) { ArabicBidiText("إلغاء", color = TextSecondary) }
-            }
-        )
-    }
-
-    if (showDepositDialog) {
-        AlertDialog(
-            containerColor = CharcoalCard,
-            onDismissRequest = { showDepositDialog = false },
-            title = { ArabicBidiText("إضافة إيداع يدوي (AED)", color = TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = depositAmountInput,
-                        onValueChange = { depositAmountInput = it },
-                        label = { ArabicBidiText("المبلغ") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = depositNoteInput,
-                        onValueChange = { depositNoteInput = it },
-                        label = { ArabicBidiText("ملاحظة / مصدر الإيداع") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amount = depositAmountInput.toDoubleOrNull()
-                    if (amount != null && amount > 0.0) {
-                        scope.launch {
-                            repo.addManualDeposit(amount = amount, note = depositNoteInput)
-                            refreshStatuses()
-                            statusMessage = "تم تسجيل إيداع يدوي بقيمة ${formatAed(amount)}"
-                        }
-                    }
-                    showDepositDialog = false
-                }) { ArabicBidiText("إضافة", color = EmeraldAccent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDepositDialog = false }) { ArabicBidiText("إلغاء", color = TextSecondary) }
             }
         )
     }
