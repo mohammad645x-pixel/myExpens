@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -265,6 +266,11 @@ private fun ArabicBidiText(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Protect financial data from screenshots and the Android Recents preview.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         val db = ExpenseDatabase.getInstance(this)
         val repo = BudgetRepository(db.expenseDao())
         val smsReader = SmsReader(this)
@@ -356,7 +362,7 @@ fun ExpenseAppScreen(
         withContext(Dispatchers.IO) {
             MerchantRuleStore.saveCategoryRule(context, tx.merchant, targetCategory)
             try {
-                dao.insertTransaction(tx.copy(categoryName = targetCategory))
+                dao.updateTransaction(tx.copy(categoryName = targetCategory))
             } catch (_: Throwable) {
             }
         }
@@ -371,13 +377,7 @@ fun ExpenseAppScreen(
             if (blockMerchantToo && tx.merchant.isNotBlank()) {
                 IgnoredSmsFilter.addBlockedPhrase(context, tx.merchant.trim().lowercase(Locale.ROOT))
             }
-            try {
-                val method = dao.javaClass.methods.firstOrNull { m ->
-                    m.name.contains("delete", ignoreCase = true) && m.parameterTypes.size == 1
-                }
-                method?.invoke(dao, tx)
-            } catch (_: Throwable) {
-            }
+            dao.deleteTransaction(tx)
         }
         ruleVersion++
         refreshStatuses()
