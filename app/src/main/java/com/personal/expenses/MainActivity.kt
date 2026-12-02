@@ -669,46 +669,166 @@ fun ExpenseAppScreen(
                 }
                 AppTab.LIMITS -> {
                     item {
-                        ArabicBidiText("الميزانيات والحدود", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        dailyStatus?.let { st ->
+                        ArabicBidiText("الميزانيات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        ArabicBidiText("راقب استهلاكك مقارنة بالحدود التي حددتها", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    dailyStatus?.let { st ->
+                        item {
                             val ratio = if (st.limit > 0.0) (st.spent / st.limit).toFloat().coerceIn(0f, 1f) else 0f
-                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp)) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        ArabicBidiText("الحد اليومي العام", fontWeight = FontWeight.Bold)
-                                        TextButton(onClick = { dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString(); showDailyDialog = true }) { ArabicBidiText("تعديل", color = EmeraldAccent) }
+                            val warning = st.usagePercent >= (settings?.warningThresholdPercent ?: 80)
+                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        ArabicBidiText("الميزانية اليومية العامة", fontWeight = FontWeight.Bold)
+                                        TextButton(onClick = { dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString(); showDailyDialog = true }) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp))
+                                            ArabicBidiText("تعديل", color = EmeraldAccent)
+                                        }
                                     }
-                                    Text(formatAed(st.spent) + " / " + formatAed(st.limit), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth(), color = EmeraldAccent, trackColor = CharcoalBg)
+                                    Text(formatAed(st.spent) + " / " + formatAed(st.limit), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().height(8.dp), color = if (warning) CoralAccent else EmeraldAccent, trackColor = CharcoalBg)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        ArabicBidiText("المتبقي: " + formatAed(st.remaining), color = if (warning) CoralAccent else TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                        ArabicBidiText(st.usagePercent.toInt().toString() + "% مستخدم", color = if (warning) CoralAccent else EmeraldAccent, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (warning) ArabicBidiText("اقتربت من الحد اليومي المحدد.", color = CoralAccent, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
                     }
-                    items(categoryLimits, key = { "limit-" + it.categoryName }) { rule ->
-                        val spent = transactions.filter { it.categoryName == rule.categoryName && it.type != TxType.INCOME }.sumOf { it.amount }
+                    if (categoryLimits.isEmpty()) {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ArabicBidiText("لا توجد ميزانيات للتصنيفات بعد", fontWeight = FontWeight.SemiBold)
+                                    ArabicBidiText("يمكنك إضافة حدود للتصنيفات من إعدادات الحدود الحالية داخل التطبيق.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    items(categoryLimits.filter { it.isEnabled }, key = { "limit-" + it.categoryName }) { rule ->
+                        val cal = Calendar.getInstance()
+                        val start = Calendar.getInstance().apply {
+                            if (rule.period == LimitPeriod.MONTHLY) {
+                                set(Calendar.DAY_OF_MONTH, 1)
+                                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                            } else {
+                                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                            }
+                        }.timeInMillis
+                        val spent = transactions.filter {
+                            it.categoryName == rule.categoryName && it.type != TxType.INCOME && it.dateMillis >= start && it.dateMillis <= cal.timeInMillis
+                        }.sumOf { it.amount }
                         val ratio = if (rule.limitAmount > 0.0) (spent / rule.limitAmount).toFloat().coerceIn(0f, 1f) else 0f
+                        val over = spent > rule.limitAmount
+                        val periodLabel = if (rule.period == LimitPeriod.MONTHLY) "هذا الشهر" else "اليوم"
                         Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         ArabicBidiText(rule.categoryName, fontWeight = FontWeight.SemiBold)
-                                        ArabicBidiText(formatAed(spent) + " من " + formatAed(rule.limitAmount), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                        ArabicBidiText(periodLabel + " • " + formatAed(spent) + " من " + formatAed(rule.limitAmount), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
                                     }
-                                    IconButton(onClick = { editingCategory = rule; categoryLimitInput = rule.limitAmount.toString() }) { Icon(Icons.Default.Edit, contentDescription = "تعديل الحد", tint = EmeraldAccent) }
+                                    IconButton(onClick = { editingCategory = rule; categoryLimitInput = rule.limitAmount.toString() }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "تعديل الميزانية", tint = EmeraldAccent)
+                                    }
                                 }
-                                LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth(), color = if (ratio >= 0.9f) CoralAccent else EmeraldAccent, trackColor = CharcoalBg)
+                                LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().height(7.dp), color = if (over) CoralAccent else EmeraldAccent, trackColor = CharcoalBg)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    ArabicBidiText(if (over) "تجاوزت الميزانية" else "المتبقي: " + formatAed((rule.limitAmount - spent).coerceAtLeast(0.0)), color = if (over) CoralAccent else TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                    ArabicBidiText((spent / rule.limitAmount.coerceAtLeast(1.0) * 100).toInt().toString() + "%", color = if (over) CoralAccent else EmeraldAccent, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
                 }
                 AppTab.ANALYTICS -> {
+                    val currentMonthExpenses = monthTransactions.filter { it.type != TxType.INCOME }
+                    val categoryBreakdown = currentMonthExpenses.groupBy { it.categoryName }
+                        .mapValues { entry -> entry.value.sumOf { it.amount } }
+                        .toList().sortedByDescending { it.second }.take(7)
+                    val previousMonthStart = Calendar.getInstance().apply {
+                        set(Calendar.DAY_OF_MONTH, 1)
+                        add(Calendar.MONTH, -1)
+                        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    val currentMonthStart = Calendar.getInstance().apply {
+                        set(Calendar.DAY_OF_MONTH, 1)
+                        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    val previousMonthExpenses = transactions.filter {
+                        it.type != TxType.INCOME && it.dateMillis >= previousMonthStart && it.dateMillis < currentMonthStart
+                    }.sumOf { it.amount }
+                    val maxCategoryAmount = categoryBreakdown.maxOfOrNull { it.second } ?: 1.0
                     item {
                         ArabicBidiText("التحليلات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(18.dp)) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                ArabicBidiText("إجمالي الدخل: " + formatAed(totalIncome), color = EmeraldAccent, fontWeight = FontWeight.Bold)
-                                ArabicBidiText("إجمالي المصروفات: " + formatAed(totalExpense), color = CoralAccent, fontWeight = FontWeight.Bold)
-                                ArabicBidiText("صافي الحركة: " + formatAed(currentBalance), fontWeight = FontWeight.Bold)
+                        ArabicBidiText("أداءك المالي خلال الشهر الحالي", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ArabicBidiText("ملخص هذا الشهر", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                Text(formatAed(monthExpense), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = CoralAccent)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column {
+                                        ArabicBidiText("الدخل", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                        Text(formatAed(monthIncome), color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        ArabicBidiText("صافي الشهر", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                        Text(formatAed(monthIncome - monthExpense), color = TextPrimary, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        val difference = monthExpense - previousMonthExpenses
+                        val percent = if (previousMonthExpenses > 0.0) (difference / previousMonthExpenses * 100).toInt() else 0
+                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                ArabicBidiText("مقارنة بالشهر السابق", fontWeight = FontWeight.Bold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column {
+                                        ArabicBidiText("الشهر السابق", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                        Text(formatAed(previousMonthExpenses), fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        ArabicBidiText("هذا الشهر", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                        Text(formatAed(monthExpense), fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                ArabicBidiText(
+                                    when {
+                                        previousMonthExpenses <= 0.0 && monthExpense <= 0.0 -> "لا توجد مصروفات مسجلة للمقارنة."
+                                        previousMonthExpenses <= 0.0 -> "بدأ تسجيل المصروفات هذا الشهر."
+                                        difference > 0.0 -> "المصروفات أعلى بنسبة " + percent + "% من الشهر السابق."
+                                        difference < 0.0 -> "المصروفات أقل بنسبة " + (-percent) + "% من الشهر السابق."
+                                        else -> "مصروفاتك مساوية للشهر السابق."
+                                    },
+                                    color = when { difference > 0.0 -> CoralAccent; difference < 0.0 -> EmeraldAccent; else -> TextSecondary },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ArabicBidiText("توزيع المصروفات حسب التصنيف", fontWeight = FontWeight.Bold)
+                                if (categoryBreakdown.isEmpty()) {
+                                    ArabicBidiText("ستظهر تفاصيل التصنيفات بعد تسجيل عمليات المصروف.", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    categoryBreakdown.forEach { (category, amount) ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                ArabicBidiText(category, style = MaterialTheme.typography.bodySmall)
+                                                Text(formatAed(amount), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            LinearProgressIndicator(progress = { (amount / maxCategoryAmount).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp), color = EmeraldAccent, trackColor = CharcoalBg)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
