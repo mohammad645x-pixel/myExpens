@@ -468,6 +468,10 @@ fun ExpenseAppScreen(
                 val matchIndex = ((i + 1) until parsedList.size).firstOrNull { j ->
                     val second = parsedList[j]
                     j !in pairedIndices &&
+                        !DeletedTransactionStore.isDeleted(context, first) &&
+                        !DeletedTransactionStore.isDeleted(context, second) &&
+                        !IgnoredSmsFilter.isBlockedTransaction(context, first) &&
+                        !IgnoredSmsFilter.isBlockedTransaction(context, second) &&
                         first.type != second.type &&
                         kotlin.math.abs(first.amount - second.amount) <= 0.01 &&
                         kotlin.math.abs(first.dateMillis - second.dateMillis) <= windowMillis
