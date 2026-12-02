@@ -69,9 +69,11 @@ private val DirhamFlowDarkColors = darkColorScheme(
 )
 
 private enum class AppTab(val label: String, val badge: String) {
-    HOME("الرئيسية", "R"),
-    TRANSACTIONS("العمليات", "T"),
-    LIMITS("الحدود", "L")
+    HOME("الرئيسية", "⌂"),
+    TRANSACTIONS("العمليات", "⇄"),
+    LIMITS("الميزانيات", "▤"),
+    ANALYTICS("التحليلات", "◔"),
+    SETTINGS("الإعدادات", "⚙")
 }
 
 private object MerchantRuleStore {
@@ -263,6 +265,28 @@ private fun ArabicBidiText(
     )
 }
 
+
+@Composable
+private fun TransactionRow(tx: TransactionEntity, onClick: () -> Unit, onDelete: () -> Unit) {
+    val income = tx.type == TxType.INCOME
+    val dateText = remember(tx.dateMillis) { SimpleDateFormat("dd MMM • HH:mm", Locale.US).format(Date(tx.dateMillis)) }
+    Card(onClick = onClick, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(if (income) EmeraldAccent.copy(alpha = 0.15f) else CharcoalSurface), contentAlignment = Alignment.Center) {
+                Text(if (income) "↓" else "↑", color = if (income) EmeraldAccent else TextSecondary, fontWeight = FontWeight.Bold)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                ArabicBidiText(tx.merchant.ifBlank { "عملية مالية" }, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                ArabicBidiText(tx.categoryName + " • " + dateText, color = TextSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text((if (income) "+" else "−") + formatAed(tx.amount), color = if (income) EmeraldAccent else TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { ArabicBidiText("حذف", color = CoralAccent, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -442,413 +466,263 @@ fun ExpenseAppScreen(
         refreshStatuses()
     }
 
+    val totalIncome = transactions.filter { it.type == TxType.INCOME }.sumOf { it.amount }
+    val totalExpense = transactions.filter { it.type != TxType.INCOME }.sumOf { it.amount }
+    val monthTransactions = remember(transactions) {
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH)
+        transactions.filter {
+            val date = Calendar.getInstance().apply { timeInMillis = it.dateMillis }
+            date.get(Calendar.YEAR) == year && date.get(Calendar.MONTH) == month
+        }
+    }
+    val monthIncome = monthTransactions.filter { it.type == TxType.INCOME }.sumOf { it.amount }
+    val monthExpense = monthTransactions.filter { it.type != TxType.INCOME }.sumOf { it.amount }
+    val currentBalance = totalIncome - totalExpense
+    var transactionSearch by remember { mutableStateOf("") }
+    var transactionFilter by remember { mutableStateOf("الكل") }
+    val filteredTransactions = remember(transactions, transactionSearch, transactionFilter) {
+        transactions.filter { tx ->
+            val textMatch = transactionSearch.isBlank() ||
+                tx.merchant.contains(transactionSearch, true) ||
+                tx.categoryName.contains(transactionSearch, true) ||
+                tx.amount.toString().contains(transactionSearch)
+            val typeMatch = when (transactionFilter) {
+                "الدخل" -> tx.type == TxType.INCOME
+                "المصروف" -> tx.type != TxType.INCOME
+                else -> true
+            }
+            textMatch && typeMatch
+        }
+    }
+
     Scaffold(
         containerColor = CharcoalBg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = CharcoalBg,
-                    titleContentColor = TextPrimary
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CharcoalBg, titleContentColor = TextPrimary),
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         DirhamFlowLogoBadge()
                         Column {
-                            Text(
-                                text = "DirhamFlow",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text("DirhamFlow", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             ArabicBidiText(
-                                text = statusMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
-                                maxLines = 1
+                                when (selectedTab) {
+                                    AppTab.HOME -> "نظرة عامة على أموالك"
+                                    AppTab.TRANSACTIONS -> "سجل الدخل والمصروفات"
+                                    AppTab.LIMITS -> "إدارة الميزانيات"
+                                    AppTab.ANALYTICS -> "ملخصك المالي"
+                                    AppTab.SETTINGS -> "إعدادات التطبيق"
+                                },
+                                style = MaterialTheme.typography.labelSmall, color = TextSecondary
                             )
+                        }
+                    }
+                },
+                actions = {
+                    if (selectedTab == AppTab.HOME || selectedTab == AppTab.TRANSACTIONS) {
+                        IconButton(onClick = { scope.launch { syncSmsNow() } }, enabled = !isScanning) {
+                            if (isScanning) CircularProgressIndicator(Modifier.size(20.dp), color = EmeraldAccent, strokeWidth = 2.dp)
+                            else Icon(Icons.Default.Refresh, contentDescription = "فحص الرسائل", tint = EmeraldAccent)
                         }
                     }
                 }
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = CharcoalSurface,
-                tonalElevation = 0.dp
-            ) {
+            NavigationBar(containerColor = CharcoalSurface, tonalElevation = 0.dp) {
                 AppTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = selectedTab == tab,
                         onClick = { selectedTab = tab },
-                        icon = {
-                            Text(
-                                text = tab.badge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selectedTab == tab) EmeraldAccent else TextSecondary
-                            )
-                        },
-                        label = { ArabicBidiText(tab.label, color = TextPrimary) }
+                        icon = { Text(tab.badge, color = if (selectedTab == tab) EmeraldAccent else TextSecondary, fontWeight = FontWeight.Bold) },
+                        label = { ArabicBidiText(tab.label, color = if (selectedTab == tab) EmeraldAccent else TextSecondary, style = MaterialTheme.typography.labelSmall) },
+                        alwaysShowLabel = true
                     )
                 }
             }
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(bottom = 20.dp)
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
         ) {
-            item {
-                Button(
-                    onClick = { scope.launch { syncSmsNow() } },
-                    enabled = !isScanning,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldAccent,
-                        contentColor = Color(0xFF071A0E)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    ArabicBidiText(
-                        text = if (isScanning) "جاري الفحص..." else "فحص SMS",
-                        color = Color(0xFF071A0E),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            if (selectedTab == AppTab.HOME || selectedTab == AppTab.LIMITS) {
-                item {
-                    dailyStatus?.let { st ->
-                        val ratio = if (st.limit > 0.0) (st.spent / st.limit).toFloat().coerceIn(0f, 1f) else 0f
-                        val barColor = when {
-                            st.usagePercent >= 90.0 -> CoralAccent
-                            st.usagePercent >= 70.0 -> AmberAccent
-                            else -> EmeraldAccent
-                        }
-
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ArabicBidiText(
-                                        text = "مصروف اليوم والحد العام",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextSecondary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    TextButton(onClick = {
-                                        dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString()
-                                        showDailyDialog = true
-                                    }) {
-                                        ArabicBidiText("تعديل الحد", color = EmeraldAccent)
-                                    }
-                                }
-
-                                Text(
-                                    text = formatAed(st.spent),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(CircleShape)
-                                        .background(CharcoalBg)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(fraction = ratio)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(barColor)
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        ArabicBidiText(
-                                            text = "الحد:",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                        Text(
-                                            text = formatAed(st.limit),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                    }
-
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        ArabicBidiText(
-                                            text = "المتبقي:",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = barColor,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "${formatAed(st.remaining)} (${st.usagePercent.toInt()}%)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = barColor,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (selectedTab == AppTab.HOME || selectedTab == AppTab.LIMITS) {
-                item {
-                    ArabicBidiText(
-                        text = "جميع الفئات (اضغط على الفئة لعرض مصروفاتها)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                items(categoryLimits, key = { it.categoryName }) { rule ->
-                    val categoryTxs = transactions.filter {
-                        it.categoryName == rule.categoryName && it.type != TxType.INCOME
-                    }
-                    val spentVal = categoryTxs.sumOf { it.amount }
-                    val ratio = if (rule.limitAmount > 0.0) (spentVal / rule.limitAmount).toFloat().coerceIn(0f, 1f) else 0f
-                    val periodLabel = if (rule.period == LimitPeriod.DAILY) "يومي" else "شهري"
-                    val progressColor = if (ratio >= 0.9f) CoralAccent else EmeraldAccent
-
-                    Card(
-                        onClick = { selectedCategoryDetail = rule.categoryName },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    ArabicBidiText(
-                                        text = "${rule.categoryName} • $periodLabel (${categoryTxs.size})",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        ArabicBidiText(
-                                            text = "المستهلك",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                        Text(
-                                            text = formatAed(spentVal),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                        ArabicBidiText(
-                                            text = "من",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                        Text(
-                                            text = formatAed(rule.limitAmount),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = {
-                                    editingCategory = rule
-                                    categoryLimitInput = rule.limitAmount.toString()
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "تعديل الحد",
-                                        tint = EmeraldAccent
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(CircleShape)
-                                    .background(CharcoalBg)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(fraction = ratio)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(progressColor)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (selectedTab == AppTab.HOME || selectedTab == AppTab.TRANSACTIONS) {
-                val visibleTransactions = if (selectedTab == AppTab.HOME) transactions.take(8) else transactions
-
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ArabicBidiText(
-                            text = if (selectedTab == AppTab.HOME) "أحدث العمليات (اضغط لنقل الفئة)" else "كل العمليات (${transactions.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (selectedTab == AppTab.HOME && transactions.size > 8) {
-                            TextButton(onClick = { selectedTab = AppTab.TRANSACTIONS }) {
-                                ArabicBidiText("عرض الكل", color = EmeraldAccent)
-                            }
-                        }
-                    }
-                }
-
-                if (visibleTransactions.isEmpty()) {
+            when (selectedTab) {
+                AppTab.HOME -> {
                     item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            ArabicBidiText(
-                                text = "لا توجد عمليات مسجلة بعد. اضغط (فحص SMS).",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
-                                modifier = Modifier.padding(18.dp)
-                            )
+                        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF173B36)), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ArabicBidiText("الرصيد الصافي المسجل", color = Color(0xFFB9D8CE))
+                                Text(formatAed(currentBalance), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                ArabicBidiText("إجمالي الدخل ناقص إجمالي المصروفات", color = Color(0xFFB9D8CE), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Card(Modifier.weight(1f), shape = RoundedCornerShape(17.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ArabicBidiText("الدخل هذا الشهر", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                    Text("+" + formatAed(monthIncome), color = EmeraldAccent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                            Card(Modifier.weight(1f), shape = RoundedCornerShape(17.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ArabicBidiText("المصروف هذا الشهر", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                    Text("-" + formatAed(monthExpense), color = CoralAccent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ArabicBidiText("مقارنة الدخل والمصروف", fontWeight = FontWeight.Bold)
+                                val maxAmount = maxOf(monthIncome, monthExpense, 1.0)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ArabicBidiText("الدخل", modifier = Modifier.width(52.dp), color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                    LinearProgressIndicator(progress = { (monthIncome / maxAmount).toFloat() }, modifier = Modifier.weight(1f).height(8.dp), color = EmeraldAccent, trackColor = CharcoalBg)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ArabicBidiText("المصروف", modifier = Modifier.width(52.dp), color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                    LinearProgressIndicator(progress = { (monthExpense / maxAmount).toFloat() }, modifier = Modifier.weight(1f).height(8.dp), color = CoralAccent, trackColor = CharcoalBg)
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Button(onClick = { scope.launch { syncSmsNow() } }, enabled = !isScanning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent, contentColor = Color(0xFF071A0E))) {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(5.dp))
+                                ArabicBidiText(if (isScanning) "جاري الفحص" else "فحص رسائل البنك", color = Color(0xFF071A0E), fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(onClick = { selectedTab = AppTab.TRANSACTIONS }, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                                ArabicBidiText("كل العمليات", color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            ArabicBidiText("أحدث العمليات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { selectedTab = AppTab.TRANSACTIONS }) { ArabicBidiText("عرض الكل", color = EmeraldAccent) }
+                        }
+                    }
+                    if (transactions.isEmpty()) {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("↔", color = EmeraldAccent, style = MaterialTheme.typography.headlineLarge)
+                                    ArabicBidiText("لا توجد عمليات بعد", fontWeight = FontWeight.Bold)
+                                    ArabicBidiText("افحص رسائل البنك لاستيراد عملياتك", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    } else {
+                        items(transactions.take(5), key = { "home-" + it.id }) { tx ->
+                            TransactionRow(tx, { movingTransaction = tx }, { deletingTransaction = tx })
+                        }
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            ArabicBidiText("حد الإنفاق اليومي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString(); showDailyDialog = true }) { ArabicBidiText("تعديل", color = EmeraldAccent) }
+                        }
+                        dailyStatus?.let { st ->
+                            val ratio = if (st.limit > 0.0) (st.spent / st.limit).toFloat().coerceIn(0f, 1f) else 0f
+                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(formatAed(st.spent), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                    LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth(), color = EmeraldAccent, trackColor = CharcoalBg)
+                                    ArabicBidiText("الحد: " + formatAed(st.limit) + "   •   المتبقي: " + formatAed(st.remaining), color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
-
-                items(visibleTransactions, key = { it.id }) { tx ->
-                    val isIncome = tx.type == TxType.INCOME
-                    val sign = if (isIncome) "+" else "-"
-                    val amountColor = if (isIncome) EmeraldAccent else TextPrimary
-                    val badgeBg = if (isIncome) EmeraldAccent.copy(alpha = 0.14f) else CharcoalSurface
-                    val dateStr = remember(tx.dateMillis) {
-                        SimpleDateFormat("dd MMM • HH:mm", Locale.US).format(Date(tx.dateMillis))
+                AppTab.TRANSACTIONS -> {
+                    item {
+                        ArabicBidiText("كل العمليات (" + transactions.size + ")", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = transactionSearch, onValueChange = { transactionSearch = it },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(14.dp),
+                            placeholder = { ArabicBidiText("ابحث باسم المتجر أو التصنيف أو المبلغ", color = TextSecondary) },
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = EmeraldAccent, unfocusedBorderColor = CharcoalBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary, cursorColor = EmeraldAccent)
+                        )
                     }
-
-                    Card(
-                        onClick = { movingTransaction = tx },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = CharcoalCard),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = tx.categoryName.take(1).uppercase(),
-                                        color = if (isIncome) EmeraldAccent else TextPrimary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    ArabicBidiText(
-                                        text = tx.merchant,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        ArabicBidiText(
-                                            text = "${tx.categoryName} ✎",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = EmeraldAccent,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = "• $dateStr",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary,
-                                            maxLines = 1
-                                        )
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("الكل", "المصروف", "الدخل").forEach { f ->
+                                FilterChip(selected = transactionFilter == f, onClick = { transactionFilter = f }, label = { ArabicBidiText(f) })
+                            }
+                        }
+                    }
+                    if (filteredTransactions.isEmpty()) {
+                        item { ArabicBidiText("لا توجد نتائج مطابقة للبحث.", color = TextSecondary, modifier = Modifier.padding(16.dp)) }
+                    } else {
+                        items(filteredTransactions, key = { "tx-" + it.id }) { tx ->
+                            TransactionRow(tx, { movingTransaction = tx }, { deletingTransaction = tx })
+                        }
+                    }
+                }
+                AppTab.LIMITS -> {
+                    item {
+                        ArabicBidiText("الميزانيات والحدود", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        dailyStatus?.let { st ->
+                            val ratio = if (st.limit > 0.0) (st.spent / st.limit).toFloat().coerceIn(0f, 1f) else 0f
+                            Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(16.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        ArabicBidiText("الحد اليومي العام", fontWeight = FontWeight.Bold)
+                                        TextButton(onClick = { dailyInput = (settings?.dailyGeneralLimit ?: 150.0).toString(); showDailyDialog = true }) { ArabicBidiText("تعديل", color = EmeraldAccent) }
                                     }
+                                    Text(formatAed(st.spent) + " / " + formatAed(st.limit), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth(), color = EmeraldAccent, trackColor = CharcoalBg)
                                 }
                             }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "$sign${formatAed(tx.amount)}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = amountColor,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                IconButton(onClick = { deletingTransaction = tx }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "حذف العملية",
-                                        tint = CoralAccent
-                                    )
+                        }
+                    }
+                    items(categoryLimits, key = { "limit-" + it.categoryName }) { rule ->
+                        val spent = transactions.filter { it.categoryName == rule.categoryName && it.type != TxType.INCOME }.sumOf { it.amount }
+                        val ratio = if (rule.limitAmount > 0.0) (spent / rule.limitAmount).toFloat().coerceIn(0f, 1f) else 0f
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = CharcoalCard), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        ArabicBidiText(rule.categoryName, fontWeight = FontWeight.SemiBold)
+                                        ArabicBidiText(formatAed(spent) + " من " + formatAed(rule.limitAmount), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    IconButton(onClick = { editingCategory = rule; categoryLimitInput = rule.limitAmount.toString() }) { Icon(Icons.Default.Edit, contentDescription = "تعديل الحد", tint = EmeraldAccent) }
+                                }
+                                LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth(), color = if (ratio >= 0.9f) CoralAccent else EmeraldAccent, trackColor = CharcoalBg)
+                            }
+                        }
+                    }
+                }
+                AppTab.ANALYTICS -> {
+                    item {
+                        ArabicBidiText("التحليلات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(18.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ArabicBidiText("إجمالي الدخل: " + formatAed(totalIncome), color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                                ArabicBidiText("إجمالي المصروفات: " + formatAed(totalExpense), color = CoralAccent, fontWeight = FontWeight.Bold)
+                                ArabicBidiText("صافي الحركة: " + formatAed(currentBalance), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                AppTab.SETTINGS -> {
+                    item {
+                        ArabicBidiText("الإعدادات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Card(colors = CardDefaults.cardColors(containerColor = CharcoalCard), shape = RoundedCornerShape(18.dp)) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ArabicBidiText("يعمل التطبيق محلياً على جهازك دون اتصال بالإنترنت.", color = TextSecondary)
+                                ArabicBidiText("حماية الشاشة: مفعّلة", color = EmeraldAccent)
+                                ArabicBidiText("إذن قراءة الرسائل: " + if (hasSmsPermission) "ممنوح" else "غير ممنوح", color = TextSecondary)
+                                Button(onClick = { scope.launch { syncSmsNow() } }, enabled = !isScanning, modifier = Modifier.fillMaxWidth()) {
+                                    ArabicBidiText(if (hasSmsPermission) "فحص رسائل البنك" else "منح إذن قراءة الرسائل", color = Color(0xFF071A0E), fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
