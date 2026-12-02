@@ -25,12 +25,12 @@ object SmsExpenseParser {
     )
 
     private val amountRegex = Regex(
-        """(?:AED|د\\.?\\s?إ|درهم(?:\\s+إماراتي)?)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*(?:AED|د\\.?\\s?إ|درهم(?:\\s+إماراتي)?)""",
+        """(?:AED|د\.?\s?إ|درهم(?:\s+إماراتي)?)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:AED|د\.?\s?إ|درهم(?:\s+إماراتي)?)""",
         RegexOption.IGNORE_CASE
     )
 
     private val idRegex = Regex(
-        """(?:transaction|txn|reference|ref(?:erence)?\\s*(?:no|number|#)?|رقم العملية|رقم المرجع)\\s*[:#-]?\\s*([A-Za-z0-9_-]{5,})""",
+        """(?:transaction|txn|reference|ref(?:erence)?\s*(?:no|number|#)?|رقم العملية|رقم المرجع)\s*[:#-]?\s*([A-Za-z0-9_-]{5,})""",
         RegexOption.IGNORE_CASE
     )
 
@@ -79,9 +79,9 @@ object SmsExpenseParser {
 
     private fun extractMerchant(text: String, lower: String): String {
         val patterns = listOf(
-            Regex("""\\bat\\s+(.+?)(?:\\s+using\\b|\\s+on\\b|\\s+at\\b|[,.]|$)""", RegexOption.IGNORE_CASE),
-            Regex("""(?:merchant|لدى|التاجر)\\s*[:：]?\\s*([^,،.]+)""", RegexOption.IGNORE_CASE),
-            Regex("""(?:تم خصم|شراء من|عملية شراء لدى)\\s*([^,،.]+)""", RegexOption.IGNORE_CASE)
+            Regex("""\bat\s+(.+?)(?:\s+using\b|\s+on\b|\s+at\b|[,.]|$)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:merchant|لدى|التاجر)\s*[:：]?\s*([^,،.]+)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:تم خصم|شراء من|عملية شراء لدى)\s*([^,،.]+)""", RegexOption.IGNORE_CASE)
         )
         for (pattern in patterns) {
             val candidate = pattern.find(text)?.groupValues?.getOrNull(1)?.trim()
