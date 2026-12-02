@@ -420,25 +420,10 @@ fun ExpenseAppScreen(
     suspend fun resolveTransferReview(confirmedInternalTransfer: Boolean) {
         val pair = pendingTransferReview ?: return
         if (confirmedInternalTransfer) {
-            // Remove only previously imported records that match this exact SMS pair.
-            val matchWindowMillis = 10L * 60L * 1000L
-            val savedExpense = rawTransactions
-                .filter { saved ->
-                    saved.type == TxType.EXPENSE &&
-                        kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
-                        kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= matchWindowMillis
-                }
-                .minByOrNull { kotlin.math.abs(it.dateMillis - pair.first.dateMillis) }
-            val savedIncome = rawTransactions
-                .filter { saved ->
-                    saved.type == TxType.INCOME &&
-                        kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
-                        kotlin.math.abs(saved.dateMillis - pair.second.dateMillis) <= matchWindowMillis
-                }
-                .minByOrNull { kotlin.math.abs(it.dateMillis - pair.second.dateMillis) }
-            // Delete each matching side independently; do not require both records to exist.
-            savedExpense?.let { dao.deleteTransaction(it) }
-            savedIncome?.let { dao.deleteTransaction(it) }
+            // Delete the exact already-saved side(s) of this reviewed pair.
+            // Newly parsed SMS transactions have id=0 and were never inserted.
+            if (pair.first.id > 0L) dao.deleteTransaction(pair.first)
+            if (pair.second.id > 0L) dao.deleteTransaction(pair.second)
         } else {
             for (tx in listOf(pair.first, pair.second)) {
                 val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
@@ -480,28 +465,67 @@ fun ExpenseAppScreen(
             var skippedCount = 0
             var maxDate = currentSettings.lastSmsScanMillis
 
-            var suspectedPair: Pair<Int, Int>? = null
+            var suspectedPair: Pair<TransactionEntity, TransactionEntity>? = null
+            var pairedIndexes: Set<Int> = emptySet()
             val tenMinutesMillis = 10L * 60L * 1000L
+
+            fun isWalletDeposit(tx: TransactionEntity): Boolean =
+                tx.type == TxType.INCOME &&
+                    tx.rawSms.orEmpty().contains("e& money", ignoreCase = true) &&
+                    tx.rawSms.orEmpty().contains("deposit", ignoreCase = true)
+
+            fun isAccountDebit(tx: TransactionEntity): Boolean =
+                tx.type == TxType.EXPENSE &&
+                    tx.rawSms.orEmpty().contains("تم خصم") &&
+                    tx.rawSms.orEmpty().contains("من حسابك")
+
             for (i in parsedList.indices) {
-                if (suspectedPair != null) break
-                val first = parsedList[i]
-                for (j in i + 1 until parsedList.size) {
-                    val second = parsedList[j]
-                    val oppositeTypes = first.type != second.type
-                    val sameAmount = kotlin.math.abs(first.amount - second.amount) < 0.01
-                    val closeInTime = kotlin.math.abs(first.dateMillis - second.dateMillis) <= tenMinutesMillis
-                    val bothAllowed = !DeletedTransactionStore.isDeleted(context, first) &&
-                        !DeletedTransactionStore.isDeleted(context, second) &&
-                        !IgnoredSmsFilter.isBlockedTransaction(context, first) &&
-                        !IgnoredSmsFilter.isBlockedTransaction(context, second)
-                    val hasDepositSide = listOf(first, second).any {
-                        it.type == TxType.INCOME &&
-                            (it.merchant.contains("إيداع") || it.merchant.contains("تحويل") || it.merchant.contains("deposit", true))
+                val current = parsedList[i]
+                val walletDeposit = isWalletDeposit(current)
+                val accountDebit = isAccountDebit(current)
+                if (!walletDeposit && !accountDebit) continue
+
+                val parsedMatchIndex = parsedList.indices.firstOrNull { j ->
+                    j != i &&
+                        parsedList[j].type != current.type &&
+                        kotlin.math.abs(parsedList[j].amount - current.amount) < 0.01 &&
+                        kotlin.math.abs(parsedList[j].dateMillis - current.dateMillis) <= tenMinutesMillis &&
+                        if (walletDeposit) isAccountDebit(parsedList[j]) else isWalletDeposit(parsedList[j])
+                }
+
+                if (parsedMatchIndex != null) {
+                    val other = parsedList[parsedMatchIndex]
+                    val debit = if (current.type == TxType.EXPENSE) current else other
+                    val credit = if (current.type == TxType.INCOME) current else other
+                    suspectedPair = debit to credit
+                    pairedIndexes = setOf(i, parsedMatchIndex)
+                    break
+                }
+
+                // Also match a counterpart imported during an earlier SMS scan.
+                val savedMatch = rawTransactions
+                    .filter { saved ->
+                        saved.type != current.type &&
+                            kotlin.math.abs(saved.amount - current.amount) < 0.01 &&
+                            kotlin.math.abs(saved.dateMillis - current.dateMillis) <= tenMinutesMillis &&
+                            !DeletedTransactionStore.isDeleted(context, saved) &&
+                            !IgnoredSmsFilter.isBlockedTransaction(context, saved) &&
+                            if (walletDeposit) {
+                                saved.type == TxType.EXPENSE &&
+                                    saved.merchant in setOf("عملية بنكية", "خصم من حساب بنكي")
+                            } else {
+                                saved.type == TxType.INCOME &&
+                                    saved.merchant in setOf("إيداع وارد", "تحويل وارد")
+                            }
                     }
-                    if (oppositeTypes && sameAmount && closeInTime && hasDepositSide && bothAllowed) {
-                        suspectedPair = i to j
-                        break
-                    }
+                    .minByOrNull { kotlin.math.abs(it.dateMillis - current.dateMillis) }
+
+                if (savedMatch != null) {
+                    val debit = if (current.type == TxType.EXPENSE) current else savedMatch
+                    val credit = if (current.type == TxType.INCOME) current else savedMatch
+                    suspectedPair = debit to credit
+                    pairedIndexes = setOf(i)
+                    break
                 }
             }
 
@@ -531,11 +555,7 @@ fun ExpenseAppScreen(
             }
 
             if (suspectedPair != null) {
-                val (debitIndex, creditIndex) = suspectedPair
-                val first = parsedList[debitIndex]
-                val second = parsedList[creditIndex]
-                val debit = if (first.type == TxType.EXPENSE) first else second
-                val credit = if (first.type == TxType.INCOME) first else second
+                val (debit, credit) = suspectedPair
                 pendingTransferReview = debit to credit
                 pendingTransferScanMaxDate = maxDate
                 val earliestPairDate = minOf(debit.dateMillis, credit.dateMillis)
