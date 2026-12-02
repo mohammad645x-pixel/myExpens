@@ -348,6 +348,8 @@ fun ExpenseAppScreen(
     var dailyStatus by remember { mutableStateOf<LimitStatus?>(null) }
     var categoryStatuses by remember { mutableStateOf<List<LimitStatus>>(emptyList()) }
     var statusMessage by remember { mutableStateOf("DirhamFlow • جاهز محلياً بدون إنترنت") }
+    var pendingTransferReview by remember { mutableStateOf<Pair<TransactionEntity, TransactionEntity>?>(null) }
+    var pendingTransferScanMaxDate by remember { mutableLongStateOf(0L) }
 
     var showDailyDialog by remember { mutableStateOf(false) }
     var dailyInput by remember { mutableStateOf("") }
@@ -412,9 +414,34 @@ fun ExpenseAppScreen(
         }
     }
 
+    suspend fun resolveTransferReview(confirmedInternalTransfer: Boolean) {
+        val pair = pendingTransferReview ?: return
+        if (!confirmedInternalTransfer) {
+            for (tx in listOf(pair.first, pair.second)) {
+                val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
+                val existsExact = dao.countExactDuplicate(tx.amount, tx.merchant, tx.dateMillis) > 0
+                if (!existsByExt && !existsExact) dao.insertTransaction(tx)
+            }
+        }
+        val current = dao.getSettingsOnce() ?: BudgetSettingsEntity()
+        dao.saveSettings(current.copy(lastSmsScanMillis = pendingTransferScanMaxDate))
+        pendingTransferReview = null
+        ruleVersion++
+        refreshStatuses()
+        statusMessage = if (confirmedInternalTransfer) {
+            "تم تأكيد التحويل الداخلي واستبعاده من الدخل والمصروفات"
+        } else {
+            "تم تسجيل السحب والإيداع كعمليتين منفصلتين"
+        }
+    }
+
     suspend fun syncSmsNow() {
         if (!hasSmsPermission) {
             permissionLauncher.launch(Manifest.permission.READ_SMS)
+            return
+        }
+        if (pendingTransferReview != null) {
+            statusMessage = "يرجى تأكيد التحويل المشتبه به أولاً"
             return
         }
         isScanning = true
@@ -425,10 +452,33 @@ fun ExpenseAppScreen(
             var skippedCount = 0
             var maxDate = currentSettings.lastSmsScanMillis
 
-            for (rawTx in parsedList) {
+            var suspectedPair: Pair<Int, Int>? = null
+            val tenMinutesMillis = 10L * 60L * 1000L
+            for (i in parsedList.indices) {
+                if (suspectedPair != null) break
+                val first = parsedList[i]
+                for (j in i + 1 until parsedList.size) {
+                    val second = parsedList[j]
+                    val oppositeTypes = first.type != second.type
+                    val sameAmount = kotlin.math.abs(first.amount - second.amount) < 0.01
+                    val closeInTime = kotlin.math.abs(first.dateMillis - second.dateMillis) <= tenMinutesMillis
+                    val hasDepositSide = listOf(first, second).any {
+                        it.type == TxType.INCOME &&
+                            (it.merchant.contains("إيداع") || it.merchant.contains("تحويل") || it.merchant.contains("deposit", true))
+                    }
+                    if (oppositeTypes && sameAmount && closeInTime && hasDepositSide) {
+                        suspectedPair = i to j
+                        break
+                    }
+                }
+            }
+
+            val pairedIndexes = suspectedPair?.let { setOf(it.first, it.second) }.orEmpty()
+            for ((index, rawTx) in parsedList.withIndex()) {
                 if (rawTx.dateMillis > maxDate) {
                     maxDate = rawTx.dateMillis
                 }
+                if (index in pairedIndexes) continue
                 if (
                     DeletedTransactionStore.isDeleted(context, rawTx) ||
                     IgnoredSmsFilter.isBlockedTransaction(context, rawTx)
@@ -448,10 +498,28 @@ fun ExpenseAppScreen(
                 }
             }
 
-            dao.saveSettings(currentSettings.copy(lastSmsScanMillis = maxDate))
+            if (suspectedPair != null) {
+                val (debitIndex, creditIndex) = suspectedPair
+                val first = parsedList[debitIndex]
+                val second = parsedList[creditIndex]
+                val debit = if (first.type == TxType.EXPENSE) first else second
+                val credit = if (first.type == TxType.INCOME) first else second
+                pendingTransferReview = debit to credit
+                pendingTransferScanMaxDate = maxDate
+                val earliestPairDate = minOf(debit.dateMillis, credit.dateMillis)
+                // Keep the scan cursor before the suspected pair until the user chooses.
+                dao.saveSettings(
+                    currentSettings.copy(
+                        lastSmsScanMillis = (earliestPairDate - 1L).coerceAtLeast(currentSettings.lastSmsScanMillis)
+                    )
+                )
+                statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount • يوجد تحويل يحتاج تأكيدك"
+            } else {
+                dao.saveSettings(currentSettings.copy(lastSmsScanMillis = maxDate))
+                statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount"
+            }
             ruleVersion++
             refreshStatuses()
-            statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount"
         } finally {
             isScanning = false
         }
@@ -850,6 +918,43 @@ fun ExpenseAppScreen(
                 }
             }
         }
+    }
+
+    pendingTransferReview?.let { pair ->
+        AlertDialog(
+            containerColor = CharcoalCard,
+            onDismissRequest = { },
+            title = {
+                ArabicBidiText(
+                    "اشتباه بتحويل بين حساباتك",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AmberAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArabicBidiText(
+                        "تم العثور على سحب وإيداع بالمبلغ نفسه خلال 10 دقائق.",
+                        color = TextPrimary
+                    )
+                    ArabicBidiText("المبلغ: ${formatAed(pair.first.amount)}", color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                    ArabicBidiText("السحب: ${pair.first.merchant}", color = TextSecondary)
+                    ArabicBidiText("الإيداع: ${pair.second.merchant}", color = TextSecondary)
+                    ArabicBidiText("هل هذه عملية تحويل بين حسابين تملكهما؟", color = TextPrimary)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { scope.launch { resolveTransferReview(true) } }) {
+                    ArabicBidiText("نعم، تحويل داخلي", color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { scope.launch { resolveTransferReview(false) } }) {
+                    ArabicBidiText("لا، سجّل العمليتين", color = AmberAccent)
+                }
+            }
+        )
     }
 
     selectedCategoryDetail?.let { categoryName ->
