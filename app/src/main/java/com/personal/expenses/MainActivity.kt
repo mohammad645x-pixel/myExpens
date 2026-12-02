@@ -416,7 +416,20 @@ fun ExpenseAppScreen(
 
     suspend fun resolveTransferReview(confirmedInternalTransfer: Boolean) {
         val pair = pendingTransferReview ?: return
-        if (!confirmedInternalTransfer) {
+        if (confirmedInternalTransfer) {
+            // Remove only previously imported records that match this exact SMS pair.
+            val matchingSaved = rawTransactions.filter { saved ->
+                kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
+                    kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= 120_000L ||
+                kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
+                    kotlin.math.abs(saved.dateMillis - pair.second.dateMillis) <= 120_000L
+            }
+            val hasSavedExpense = matchingSaved.any { it.type == TxType.EXPENSE }
+            val hasSavedIncome = matchingSaved.any { it.type == TxType.INCOME }
+            if (hasSavedExpense && hasSavedIncome) {
+                matchingSaved.forEach { dao.deleteTransaction(it) }
+            }
+        } else {
             for (tx in listOf(pair.first, pair.second)) {
                 val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
                 val existsExact = dao.countExactDuplicate(tx.amount, tx.merchant, tx.dateMillis) > 0
@@ -462,11 +475,15 @@ fun ExpenseAppScreen(
                     val oppositeTypes = first.type != second.type
                     val sameAmount = kotlin.math.abs(first.amount - second.amount) < 0.01
                     val closeInTime = kotlin.math.abs(first.dateMillis - second.dateMillis) <= tenMinutesMillis
+                    val bothAllowed = !DeletedTransactionStore.isDeleted(context, first) &&
+                        !DeletedTransactionStore.isDeleted(context, second) &&
+                        !IgnoredSmsFilter.isBlockedTransaction(context, first) &&
+                        !IgnoredSmsFilter.isBlockedTransaction(context, second)
                     val hasDepositSide = listOf(first, second).any {
                         it.type == TxType.INCOME &&
                             (it.merchant.contains("إيداع") || it.merchant.contains("تحويل") || it.merchant.contains("deposit", true))
                     }
-                    if (oppositeTypes && sameAmount && closeInTime && hasDepositSide) {
+                    if (oppositeTypes && sameAmount && closeInTime && hasDepositSide && bothAllowed) {
                         suspectedPair = i to j
                         break
                     }
