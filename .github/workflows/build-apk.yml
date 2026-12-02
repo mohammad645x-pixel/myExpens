@@ -22,6 +22,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore stable Android debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: dirhamflow-debug-signing-key-v1
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
