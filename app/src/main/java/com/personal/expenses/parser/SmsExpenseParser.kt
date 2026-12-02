@@ -45,7 +45,9 @@ object SmsExpenseParser {
             "unsuccessful", "reversed", "cancelled", "canceled", "pending", "مرفوض", "فشل",
             "قيد المعالجة", "ملغاة", "ملغي").any { lower.contains(it) }
         val isBalanceOnly = (lower.contains("balance") || text.contains("الرصيد")) &&
-            !hasAny(lower, "purchase", "paid", "debited", "تم خصم", "شراء", "خصم", "credited", "deposit")
+            !hasAny(lower, "purchase", "paid", "debited", "تم خصم", "شراء", "خصم",
+                "credited", "credit", "deposit", "إيداع", "ايداع", "تم إيداع", "تم ايداع",
+                "راتب", "تحويل وارد", "تم استلام", "استلمت")
         if (isOtp || isFailed || isBalanceOnly) return null
 
         val amount = amountRegex.find(text)?.let { match ->
