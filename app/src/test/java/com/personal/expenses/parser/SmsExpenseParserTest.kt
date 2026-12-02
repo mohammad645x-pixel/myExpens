@@ -35,6 +35,17 @@ class SmsExpenseParserTest {
     }
 
     @Test
+    fun parsesExactBankArabicDepositWithBalanceAsIncome() {
+        val tx = SmsExpenseParser.parseExpenseSms(
+            "إيداع 7000.00AED في حسابك *028 الرصيد هو 5258.86AED", 7000L
+        )
+        assertEquals(TxType.INCOME, tx?.type)
+        assertEquals(7000.00, tx?.amount ?: 0.0, 0.001)
+        assertEquals("دخل", tx?.categoryName)
+        assertEquals("إيداع وارد", tx?.merchant)
+    }
+
+    @Test
     fun parsesArabicDebitAndDirhamSymbol() {
         val tx = SmsExpenseParser.parseExpenseSms("تم خصم 75.50 د.إ من حسابك لدى ADNOC", 3500L)
         assertEquals(TxType.EXPENSE, tx?.type)
