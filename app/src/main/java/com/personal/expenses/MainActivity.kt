@@ -421,20 +421,24 @@ fun ExpenseAppScreen(
         val pair = pendingTransferReview ?: return
         if (confirmedInternalTransfer) {
             // Remove only previously imported records that match this exact SMS pair.
-            val savedExpense = rawTransactions.firstOrNull { saved ->
-                saved.type == TxType.EXPENSE &&
-                    kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
-                    kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= 120_000L
-            }
-            val savedIncome = rawTransactions.firstOrNull { saved ->
-                saved.type == TxType.INCOME &&
-                    kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
-                    kotlin.math.abs(saved.dateMillis - pair.second.dateMillis) <= 120_000L
-            }
-            if (savedExpense != null && savedIncome != null) {
-                dao.deleteTransaction(savedExpense)
-                dao.deleteTransaction(savedIncome)
-            }
+            val matchWindowMillis = 10L * 60L * 1000L
+            val savedExpense = rawTransactions
+                .filter { saved ->
+                    saved.type == TxType.EXPENSE &&
+                        kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
+                        kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= matchWindowMillis
+                }
+                .minByOrNull { kotlin.math.abs(it.dateMillis - pair.first.dateMillis) }
+            val savedIncome = rawTransactions
+                .filter { saved ->
+                    saved.type == TxType.INCOME &&
+                        kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
+                        kotlin.math.abs(saved.dateMillis - pair.second.dateMillis) <= matchWindowMillis
+                }
+                .minByOrNull { kotlin.math.abs(it.dateMillis - pair.second.dateMillis) }
+            // Delete each matching side independently; do not require both records to exist.
+            savedExpense?.let { dao.deleteTransaction(it) }
+            savedIncome?.let { dao.deleteTransaction(it) }
         } else {
             for (tx in listOf(pair.first, pair.second)) {
                 val existsByExt = tx.externalId?.let { dao.countByExternalId(it) > 0 } ?: false
