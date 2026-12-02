@@ -418,16 +418,19 @@ fun ExpenseAppScreen(
         val pair = pendingTransferReview ?: return
         if (confirmedInternalTransfer) {
             // Remove only previously imported records that match this exact SMS pair.
-            val matchingSaved = rawTransactions.filter { saved ->
-                kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
-                    kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= 120_000L ||
-                kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
+            val savedExpense = rawTransactions.firstOrNull { saved ->
+                saved.type == TxType.EXPENSE &&
+                    kotlin.math.abs(saved.amount - pair.first.amount) < 0.01 &&
+                    kotlin.math.abs(saved.dateMillis - pair.first.dateMillis) <= 120_000L
+            }
+            val savedIncome = rawTransactions.firstOrNull { saved ->
+                saved.type == TxType.INCOME &&
+                    kotlin.math.abs(saved.amount - pair.second.amount) < 0.01 &&
                     kotlin.math.abs(saved.dateMillis - pair.second.dateMillis) <= 120_000L
             }
-            val hasSavedExpense = matchingSaved.any { it.type == TxType.EXPENSE }
-            val hasSavedIncome = matchingSaved.any { it.type == TxType.INCOME }
-            if (hasSavedExpense && hasSavedIncome) {
-                matchingSaved.forEach { dao.deleteTransaction(it) }
+            if (savedExpense != null && savedIncome != null) {
+                dao.deleteTransaction(savedExpense)
+                dao.deleteTransaction(savedIncome)
             }
         } else {
             for (tx in listOf(pair.first, pair.second)) {
