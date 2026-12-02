@@ -62,6 +62,7 @@ object SmsExpenseParser {
 
         if (isIncome) {
             val source = when {
+                lower.contains("e& money") && lower.contains("deposit") -> "إيداع e& money"
                 hasAny(lower, "salary", "payroll") || text.contains("راتب") -> "راتب"
                 hasAny(lower, "transfer", "تحويل", "received", "استلمت") -> "تحويل وارد"
                 else -> "إيداع وارد"
@@ -74,7 +75,11 @@ object SmsExpenseParser {
             "شراء", "سحب", "عملية شراء", "استخدام البطاقة", "تمت عملية")
         if (!isExpense) return null
 
-        val merchant = extractMerchant(text, lower)
+        val merchant = if (text.contains("تم خصم") && text.contains("من حسابك")) {
+            "خصم من حساب بنكي"
+        } else {
+            extractMerchant(text, lower)
+        }
         val category = detectCategory(merchant, lower)
         return ParsedTransaction(TxType.EXPENSE, amount, merchant, fallbackTimeMillis, category, txId, text)
     }
