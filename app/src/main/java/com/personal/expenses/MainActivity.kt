@@ -350,6 +350,9 @@ fun ExpenseAppScreen(
     var statusMessage by remember { mutableStateOf("DirhamFlow • جاهز محلياً بدون إنترنت") }
     var pendingTransferReview by remember { mutableStateOf<Pair<TransactionEntity, TransactionEntity>?>(null) }
     var pendingTransferScanMaxDate by remember { mutableLongStateOf(0L) }
+    val transferReviewPrefs = remember {
+        context.getSharedPreferences("dirhamflow_transfer_review_v1", Context.MODE_PRIVATE)
+    }
 
     var showDailyDialog by remember { mutableStateOf(false) }
     var dailyInput by remember { mutableStateOf("") }
@@ -439,6 +442,7 @@ fun ExpenseAppScreen(
                 if (!existsByExt && !existsExact) dao.insertTransaction(tx)
             }
         }
+        transferReviewPrefs.edit().putBoolean("recent_recheck_done", true).apply()
         val current = dao.getSettingsOnce() ?: BudgetSettingsEntity()
         dao.saveSettings(current.copy(lastSmsScanMillis = pendingTransferScanMaxDate))
         pendingTransferReview = null
@@ -463,7 +467,11 @@ fun ExpenseAppScreen(
         isScanning = true
         try {
             val currentSettings = dao.getSettingsOnce() ?: BudgetSettingsEntity()
-            val parsedList = smsReader.readNewExpenseTransactions(currentSettings.lastSmsScanMillis)
+            val recheckDone = transferReviewPrefs.getBoolean("recent_recheck_done", false)
+            val recheckWindowStart = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+            val scanSinceMillis = if (recheckDone) currentSettings.lastSmsScanMillis
+                else minOf(currentSettings.lastSmsScanMillis, recheckWindowStart)
+            val parsedList = smsReader.readNewExpenseTransactions(scanSinceMillis)
             var addedCount = 0
             var skippedCount = 0
             var maxDate = currentSettings.lastSmsScanMillis
@@ -536,6 +544,7 @@ fun ExpenseAppScreen(
                 statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount • يوجد تحويل يحتاج تأكيدك"
             } else {
                 dao.saveSettings(currentSettings.copy(lastSmsScanMillis = maxDate))
+                transferReviewPrefs.edit().putBoolean("recent_recheck_done", true).apply()
                 statusMessage = "أُضيف $addedCount • اُستبعد $skippedCount"
             }
             ruleVersion++
