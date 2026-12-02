@@ -469,15 +469,12 @@ fun ExpenseAppScreen(
             var pairedIndexes: Set<Int> = emptySet()
             val tenMinutesMillis = 10L * 60L * 1000L
 
+            // The parser tags these exact SMS formats without storing private SMS bodies.
             fun isWalletDeposit(tx: TransactionEntity): Boolean =
-                tx.type == TxType.INCOME &&
-                    tx.rawSms.orEmpty().contains("e& money", ignoreCase = true) &&
-                    tx.rawSms.orEmpty().contains("deposit", ignoreCase = true)
+                tx.type == TxType.INCOME && tx.merchant == "إيداع e& money"
 
             fun isAccountDebit(tx: TransactionEntity): Boolean =
-                tx.type == TxType.EXPENSE &&
-                    tx.rawSms.orEmpty().contains("تم خصم") &&
-                    tx.rawSms.orEmpty().contains("من حسابك")
+                tx.type == TxType.EXPENSE && tx.merchant == "خصم من حساب بنكي"
 
             for (i in parsedList.indices) {
                 val current = parsedList[i]
